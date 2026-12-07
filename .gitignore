@@ -3,3 +3,8 @@
 /docs/status.md
 /docs/decisions.md
 /docs/sources/
+
+# Local runtime credentials; keep only a sanitized example in version control.
+.env
+.env.*
+!.env.example
