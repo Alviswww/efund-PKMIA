@@ -8,3 +8,14 @@
 .env
 .env.*
 !.env.example
+
+# Dependencies, generated output and local verification artifacts.
+node_modules/
+dist/
+.venv/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+coverage/
+/artifacts/
+.DS_Store
