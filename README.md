@@ -9,6 +9,7 @@
 - [需求基线](docs/requirements.md)：功能范围、项目约束和交付清单。
 - [验收矩阵](docs/acceptance.md)：验证方法与证据要求。
 - [路线图](docs/roadmap.md)：五日里程碑、压缩推进方式和后续版本。
+- [技术方案评审](docs/architecture-options.md)：数据库与 pi 候选方案、金融场景、并发及可靠性验证设计，尚待技术定案。
 
 ## 启动与验证
 
