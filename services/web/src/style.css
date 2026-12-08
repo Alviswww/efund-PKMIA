@@ -225,6 +225,22 @@ aside {
   overflow-wrap: anywhere;
   padding: 11px;
 }
+.session-list > button {
+  min-width: 0;
+}
+.session-list > button > svg {
+  flex-shrink: 0;
+}
+.session-title {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.session-list .session-title {
+  flex: 1;
+}
 .side-list > p {
   padding: 12px;
   font-size: 12px;
@@ -472,6 +488,13 @@ td:first-child {
   align-items: center;
   justify-content: space-between;
 }
+.chat-heading > div {
+  min-width: 0;
+  flex: 1;
+}
+.chat-heading > .muted {
+  flex-shrink: 0;
+}
 .chat-heading h2 {
   margin-top: 5px;
 }
@@ -527,6 +550,28 @@ td:first-child {
   justify-content: space-between;
   align-items: center;
   gap: 12px;
+}
+.composer-options {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  min-width: 0;
+}
+.thinking-toggle {
+  flex-shrink: 0;
+  font-size: 12px;
+  padding: 6px 9px;
+  border-radius: 18px;
+  color: #64748b;
+}
+.thinking-toggle > span {
+  font-size: 11px;
+}
+.thinking-toggle.active {
+  color: #1d4ed8;
+  border-color: #93c5fd;
+  background: #eff6ff;
 }
 .composer small {
   font-size: 12px;
@@ -952,6 +997,13 @@ dialog::backdrop {
   }
   .composer small {
     display: none;
+  }
+  .composer-bottom {
+    flex-wrap: wrap;
+  }
+  .composer-bottom > button {
+    flex-shrink: 0;
+    margin-left: auto;
   }
   .conversation {
     padding: 16px;

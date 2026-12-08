@@ -57,6 +57,7 @@ export interface RunEvent {
   sequence: number;
   // Optional payloads emitted by the adaptive runtime.
   steps?: string[];
+  thinkingEnabled?: boolean;
   agentId?: string;
   agentName?: string;
   text?: string;
@@ -139,6 +140,7 @@ export const errors: Record<string, string> = {
   PARSE_FAILED: "文件解析失败，请检查文件内容",
   EMPTY_TEXT: "文件中没有可读取的文字",
   TIMEOUT: "模型请求超时",
+  THINKING_UNSUPPORTED: "当前模型不支持切换内部思考",
   MODEL_INCOMPLETE: "模型输出不完整",
   EMPTY_ANSWER: "模型未返回有效回答",
   STEP_LIMIT: "达到推理轮数上限",

@@ -23,7 +23,7 @@ class FakeModel:
     def __init__(self,dimensions=1024): self.dimensions=dimensions
     async def embed(self,texts): return [[1.0]+[0.0]*(self.dimensions-1) for _ in texts]
     async def close(self): pass
-    async def stream(self,messages,tools):
+    async def stream(self,messages,tools,*,thinking_enabled=False):
         if messages[-1]['role']=='tool':
             result=json.loads(messages[-1]['content'])
             ref=result.get('chunks',[{}])[0].get('citationId')
@@ -210,7 +210,7 @@ async def test_embedding_contract_validation(tmp_path):
 async def test_runtime_budget_and_cancel(system):
     svc,u,_,kb,_=system
     class Loop(FakeModel):
-        async def stream(self,messages,tools):
+        async def stream(self,messages,tools,*,thinking_enabled=False):
             yield {'choices':[{'delta':{'tool_calls':[{'index':0,'id':'loop','function':{'name':'unknown','arguments':'{}'}}]},'finish_reason':'tool_calls'}]}
     svc.model=Loop(); runtime=Runtime(svc); session=uuid4()
     with svc.db.tx() as c: c.execute('INSERT INTO sessions VALUES (%s,%s)',(session,u))
@@ -218,7 +218,7 @@ async def test_runtime_budget_and_cancel(system):
     events=[e async for e in runtime.events(rid,scope,context)]
     assert events[-1]['errorCode']=='STEP_LIMIT'
     class Cancel(FakeModel):
-        async def stream(self,messages,tools):
+        async def stream(self,messages,tools,*,thinking_enabled=False):
             raise asyncio.CancelledError()
             yield
     svc.model=Cancel(); runtime=Runtime(svc)
@@ -298,7 +298,7 @@ async def test_stream_close_and_unknown_citation(system):
     with svc.db.tx() as c:
         assert c.execute('SELECT error_code FROM agent_runs WHERE id=%s',(rid,)).fetchone()['error_code']=='CANCELLED'
     class Invented(FakeModel):
-        async def stream(self,messages,tools):
+        async def stream(self,messages,tools,*,thinking_enabled=False):
             yield {'choices':[{'delta':{'content':'无依据引用[cite:invented]'},'finish_reason':'stop'}]}
     svc.model=Invented(); runtime=Runtime(svc)
     rid,scope,context=runtime.begin(u,session,[kb],'test invented reference')
@@ -376,7 +376,7 @@ class PlannedModel(FakeModel):
                     'subtasks':[{'agentName':x+'核查员','focusQuery':x+'份额费率'} for x in ('A','C')]}, {'total_tokens':5}
         self.verifications+=1
         return {'sufficient':not self.refine,'gaps':['缺报告期'] if self.refine else [],'refineQuery':'报告期费率'}, {'total_tokens':5}
-    async def stream(self,messages,tools):
+    async def stream(self,messages,tools,*,thinking_enabled=False):
         research='你是只读资料核查员' in messages[0]['content']
         if research:
             self.active+=1; self.peak=max(self.peak,self.active)
@@ -447,7 +447,7 @@ async def test_history_evidence_reuse_and_scope(system,invalidate):
     if invalidate=='owner':
         with svc.db.tx() as c: c.execute('UPDATE knowledge_bases SET owner_id=%s WHERE id=%s',(other,kb))
     class Reuse(FakeModel):
-        async def stream(self,messages,tools):
+        async def stream(self,messages,tools,*,thinking_enabled=False):
             yield {'choices':[{'delta':{'content':f'沿用[cite:{cid}]'},'finish_reason':'stop'}]}
     events,_=await agent_case(system,Reuse(),question='继续解释',session=None if invalidate=='session' else session,ids=[kb2] if invalidate in ('scope','owner') else [kb])
     assert events[-1]['errorCode']==(None if invalidate=='none' else 'INVALID_CITATION')
@@ -517,7 +517,7 @@ async def test_verifier_unavailable_refines_only_once(system):
 async def test_cancel_stops_parallel_researchers(system):
     svc,u,_,kb,_=system
     class Waiting(PlannedModel):
-        async def stream(self,messages,tools):
+        async def stream(self,messages,tools,*,thinking_enabled=False):
             self.active+=1
             try:
                 await asyncio.Event().wait()
@@ -541,7 +541,7 @@ async def test_cancel_stops_parallel_researchers(system):
 async def test_fast_path_validates_intermediate_streamed_citations(system):
     await prepare_evidence(system)
     class Intermediate(FakeModel):
-        async def stream(self,messages,tools):
+        async def stream(self,messages,tools,*,thinking_enabled=False):
             if messages[-1]['role']!='tool':
                 yield {'choices':[{'delta':{'content':'待核对[cite:invented]'}}]}
             async for chunk in super().stream(messages,tools): yield chunk
@@ -581,3 +581,82 @@ def test_temporal_gate_uses_cited_explicit_dates(sent,start,conflict):
         assert '其他基金' not in answer
         assert '不能据此判定该历史报告合规' in answer
         assert '未经审计' in answer and '[cite:rule]' in answer
+
+
+async def test_thinking_options_are_request_local_and_structured_calls_stay_fast():
+    import httpx
+    from pkmia.model import Model
+    seen=[]
+    async def response(request):
+        body=json.loads(request.content); seen.append(body)
+        await asyncio.sleep(.01)
+        if body.get('stream'):
+            return httpx.Response(200,text='data: '+json.dumps({'choices':[{'delta':{'content':'回答'},'finish_reason':'stop'}]})+'\n\ndata: [DONE]\n\n')
+        return httpx.Response(200,json={'choices':[{'finish_reason':'stop','message':{'content':'{}'}}]})
+    model=Model(replace(Settings.load(),chat_model='glm-5.1',base_url='http://127.0.0.1'),httpx.MockTransport(response))
+    async def collect(enabled):
+        return [chunk async for chunk in model.stream([{'role':'user','content':str(enabled)}],[],thinking_enabled=enabled)]
+    try:
+        await asyncio.gather(collect(True),collect(False),model.structured('verifier','JSON',{}))
+        enabled=next(x for x in seen if x.get('stream') and x['messages'][0]['content']=='True')
+        disabled=next(x for x in seen if x.get('stream') and x['messages'][0]['content']=='False')
+        structured=next(x for x in seen if not x.get('stream'))
+        assert enabled['thinking']=={'type':'enabled'} and enabled['max_tokens']==8192
+        assert disabled['thinking']==structured['thinking']=={'type':'disabled'}
+        assert disabled['max_tokens']==4096 and structured['max_tokens']==900
+    finally: await model.close()
+
+
+def test_http_thinking_selection_and_capabilities(system):
+    svc,u,_,kb,_=system
+    settings=replace(svc.s,chat_model='glm-5.1'); flags=[]
+    class Recording(FakeModel):
+        async def stream(self,messages,tools,*,thinking_enabled=False):
+            flags.append(thinking_enabled)
+            yield {'choices':[{'delta':{'reasoning_content':'private reasoning','content':'没有足够证据，不能确认。'},'finish_reason':'stop'}]}
+    with svc.db.tx() as c: username=c.execute('SELECT username FROM users WHERE id=%s',(u,)).fetchone()['username']
+    with TestClient(create_app(settings,Recording())) as client:
+        assert client.get('/model-capabilities').status_code==401
+        token=client.post('/auth/login',json={'username':username,'password':'test-password'}).json()['access_token']
+        client.headers['Authorization']='Bearer '+token
+        assert client.get('/model-capabilities').json()=={'thinkingToggle':True}
+        session=client.post('/sessions').json()['id']
+        for option in (True,False,None):
+            body={'question':'核查费用','knowledgeBaseIds':[kb]}
+            if option is not None: body['thinkingEnabled']=option
+            response=client.post('/sessions/'+session+'/runs',json=body)
+            events=[json.loads(line[6:]) for line in response.text.splitlines() if line.startswith('data: ')]
+            assert events[-1]['status']=='completed'
+            assert events[0]['thinkingEnabled']==bool(option)
+            assert 'private reasoning' not in response.text
+        assert flags==[True,False,False]
+        assert client.post('/sessions/'+session+'/runs',json={**body,'thinkingEnabled':'true'}).status_code==422
+
+
+def test_http_unsupported_thinking_does_not_create_a_run(system):
+    svc,u,_,kb,_=system
+    with svc.db.tx() as c: username=c.execute('SELECT username FROM users WHERE id=%s',(u,)).fetchone()['username']
+    with TestClient(create_app(replace(svc.s,chat_model='other-compatible-model'),FakeModel())) as client:
+        token=client.post('/auth/login',json={'username':username,'password':'test-password'}).json()['access_token']
+        client.headers['Authorization']='Bearer '+token
+        assert client.get('/model-capabilities').json()=={'thinkingToggle':False}
+        session=client.post('/sessions').json()['id']
+        response=client.post('/sessions/'+session+'/runs',json={'question':'核查费用','knowledgeBaseIds':[kb],'thinkingEnabled':True})
+        assert response.status_code==422 and response.json()['error']['code']=='THINKING_UNSUPPORTED'
+        assert client.get('/sessions/'+session+'/runs').json()==[]
+        assert client.get('/sessions/'+session+'/messages').json()==[]
+
+
+async def test_researchers_inherit_run_thinking_choice(system):
+    await prepare_evidence(system)
+    svc,u,_,kb,_=system; svc.s=replace(svc.s,chat_model='glm-5.1'); flags=[]
+    class RecordingPlan(PlannedModel):
+        async def stream(self,messages,tools,*,thinking_enabled=False):
+            flags.append(('你是只读资料核查员' in messages[0]['content'],thinking_enabled))
+            async for chunk in super().stream(messages,tools): yield chunk
+    svc.model=RecordingPlan(); runtime=Runtime(svc); session=uuid4()
+    with svc.db.tx() as c: c.execute('INSERT INTO sessions VALUES (%s,%s)',(session,u))
+    rid,scope,context=runtime.begin(u,session,[kb],'比较A和C费率',thinking_enabled=True)
+    events=[e async for e in runtime.events(rid,scope,context)]
+    assert events[-1]['status']=='completed' and events[0]['thinkingEnabled']
+    assert any(research for research,enabled in flags) and all(enabled for research,enabled in flags)

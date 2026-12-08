@@ -72,3 +72,14 @@
 5. 多 Agent 未证明普遍比单 Agent 更优；本模块实现可消融开关和工程机制。20 条对照评测、完整金融准确率、并发/安全/故障评测、MCP + Skill 与一条命令部署仍属后续模块，不在本次样本验证中冒充通过。
 
 复现：先按后端文档启动数据库、迁移、API，再运行 `seed_dataset --dir <公开资料目录> --username demo` 和 `verify_agentic`。脚本支持 `--case` 选择复测场景、`--output` 指定本地 JSON，避免无理由重复已通过的真实模型调用。
+
+
+## 补充：深度思考开关与会话标题（2026-12-08）
+
+按用户反馈，在模块 B 开始前补齐：输入区深度思考开关、后端按运行传递参数、单行缩略历史会话与当前标题；不调用额外模型生成标题，不修改已保存的问题正文。
+
+- 后端全量 PG pytest：49 passed（原 45 项 + 4 项新测试）；前端 Vitest：18 passed；TypeScript/Vite 构建通过。新测试覆盖严格布尔/默认关闭、能力鉴权、未知模型拒绝且不写 run、并发请求选项互不影响、子代理继承、结构化核验保持关闭、原始内部推理不泄露，以及按钮禁用/按下态和完整悬停标题。
+- `/model-capabilities` 返回支持状态；前端只在支持时允许切换。已支持的 GLM 型号将选项映射为 thinking.type=enabled/disabled；JSON Planner/Verifier 保持 disabled。开启时回答/研究输出上限为 8192 tokens，关闭为 4096，避免思考占完原有正文预算；仍受总时限与工具次数约束。
+- 真实浏览器在 demo 同一会话先开启、后关闭：两轮均 completed，耗时分别 9.85 秒、1.98 秒，引用可解析且费率事实正确。持久化 run_started 分别记录 true/false，事件序号连续；第二轮复用历史引用。两轮问题不同，这不是性能对照实验。证据：`artifacts/d2-thinking-live.json`。
+- 浏览器实测长标题可用宽度 206px、完整内容宽度 1028px，white-space=nowrap、text-overflow=ellipsis，高度 21px；悬停 title 保留完整接口标题，按钮图标不被挤压。思考开关在生成期间禁用，结束后可切换。截图：`artifacts/d2-thinking-on-browser.jpg`。默认 338px 窄视口下补充按钮换行，几何检查 overlap=false；重新运行 18 项前端测试与构建通过。
+- 开发服务已重载，`GET /health` 返回 200 / ok；此前热更新后的前端曾请求尚未加载新版本的能力接口而返回 404，重启 API 并刷新页面后恢复。

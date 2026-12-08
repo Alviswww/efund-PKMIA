@@ -7,7 +7,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 from .config import Settings
 from .db import Database,DomainError
-from .model import Model
+from .model import Model,supports_thinking
 from .migrate import check_profile
 from .service import Service
 from .runtime import Runtime
@@ -27,6 +27,7 @@ class Edit(Named):
 class Ask(Body):
     question:str=Field(min_length=1,max_length=8000)
     knowledgeBaseIds:list[UUID]=Field(min_length=1,max_length=20)
+    thinkingEnabled:bool=Field(default=False,strict=True)
 
 
 def create_app(settings=None,model=None):
@@ -63,6 +64,10 @@ def create_app(settings=None,model=None):
 
     @app.post('/auth/login')
     def sign_in(body:Login): return {'access_token':login(db,body.username,body.password),'token_type':'bearer'}
+
+    @app.get('/model-capabilities')
+    def model_capabilities(u:User):
+        return {'thinkingToggle':supports_thinking(settings.chat_model)}
 
     @app.get('/auth/me')
     def me(u:User):
@@ -152,7 +157,7 @@ def create_app(settings=None,model=None):
 
     @app.post('/sessions/{ident}/runs')
     async def run(ident:UUID,body:Ask,u:User):
-        rid,scope,context=runtime.begin(u,ident,body.knowledgeBaseIds,body.question)
+        rid,scope,context=runtime.begin(u,ident,body.knowledgeBaseIds,body.question,body.thinkingEnabled)
         async def stream():
             async with aclosing(runtime.events(rid,scope,context)) as events:
                 async for event in events:

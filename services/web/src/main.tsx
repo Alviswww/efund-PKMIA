@@ -22,6 +22,7 @@ import {
 } from "lucide-react";
 import { Answer, locator, type Message } from "./Answer";
 import { Api } from "./api";
+import { ThinkingToggle, SessionTitle } from "./ChatControls";
 import {
   folderTree,
   folderPath,
@@ -243,6 +244,8 @@ function App() {
     setFolders([]);
     setSession("");
     setQuestion("");
+    setThinkingEnabled(false);
+    setThinkingSupported(false);
     setNotice("");
     setFilter("");
     setFolder("*");
@@ -267,6 +270,8 @@ function App() {
     [scope, setScope] = useState<string[]>([]),
     [messages, setMessages] = useState<Message[]>([]),
     [question, setQuestion] = useState(""),
+    [thinkingEnabled, setThinkingEnabled] = useState(false),
+    [thinkingSupported, setThinkingSupported] = useState(false),
     [busy, setBusy] = useState(false),
     [cooldown, setCooldown] = useState(false),
     [loading, setLoading] = useState(false);
@@ -324,10 +329,12 @@ function App() {
       api.get<{ id: string; username: string }>("/auth/me"),
       api.get<KB[]>("/knowledge-bases"),
       api.get<Session[]>("/sessions"),
+      api.get<{ thinkingToggle: boolean }>("/model-capabilities"),
     ])
-      .then(([u, ks, ss]) => {
+      .then(([u, ks, ss, capabilities]) => {
         if (!live || generation !== epoch.current) return;
         setUser(u);
+        setThinkingSupported(capabilities.thinkingToggle);
         setKbs(ks);
         setKb(ks[0]?.id || "");
         setSessions(ss);
@@ -538,7 +545,7 @@ function App() {
       ]);
       const response = await api.response(`/sessions/${sid}/runs`, {
         method: "POST",
-        body: JSON.stringify({ question: text, knowledgeBaseIds: scope }),
+        body: JSON.stringify({ question: text, knowledgeBaseIds: scope, thinkingEnabled }),
         signal: controller.signal,
       });
       const runId = response.headers.get("X-Run-ID");
@@ -847,7 +854,7 @@ function App() {
             </>
           ) : (
             <>
-              <div className="side-list">
+              <div className="side-list session-list">
                 {sessions.map((s) => (
                   <button
                     key={s.id}
@@ -856,7 +863,7 @@ function App() {
                     onClick={() => void selectSession(s.id)}
                   >
                     <MessageSquare size={16} />
-                    {s.title}
+                    <SessionTitle title={s.title} />
                   </button>
                 ))}
                 {!sessions.length && (
@@ -1081,8 +1088,7 @@ function App() {
               <div>
                 <span className="eyebrow">RESEARCH ASSISTANT</span>
                 <h2>
-                  {sessions.find((s) => s.id === session)?.title ||
-                    "新的资料核对"}
+                  <SessionTitle title={sessions.find((s) => s.id === session)?.title || "新的资料核对"} />
                 </h2>
               </div>
               <span className="muted">已选 {scope.length} 个知识库</span>
@@ -1146,7 +1152,10 @@ function App() {
                 }}
               />
               <div className="composer-bottom">
-                <small>回答以资料证据为依据，请核查金融数值与报告期。</small>
+                <div className="composer-options">
+                  <ThinkingToggle enabled={thinkingEnabled} supported={thinkingSupported} busy={busy} onChange={setThinkingEnabled} />
+                  <small>{thinkingEnabled ? "已开启深度思考，可能增加耗时和用量。" : "回答以资料证据为依据，请核查金融数值与报告期。"}</small>
+                </div>
                 {busy ? (
                   <button
                     type="button"

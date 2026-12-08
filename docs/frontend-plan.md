@@ -6,6 +6,8 @@
 
 ## 当前实现与验证入口
 
+- 模块 A 后续体验改进（2026-12-08）：新增按次提问的“深度思考”开关及单行省略的会话标题，验证见 [模块 A 验证补充](verification/d2-agentic-rag.md#补充深度思考开关与会话标题2026-12-08)。
+
 - 前端代码：`services/web`；后端新增 `GET /auth/me`、`GET /sessions`、`GET /sessions/{id}/runs`，使用小迁移关联运行与助手消息。文件列表已包含元信息；未新增可选 logout 端点，退出清除本地会话 token。
 - 启动：仓库根目录 `npm ci --ignore-scripts`、`npm run dev:web`；API 与 worker 另按 [后端运行](backend.md) 启动。迁移需先执行 `services/backend/.venv/bin/python -m pkmia.migrate`（工作目录 `services/backend` 时使用 `.venv/bin/python`）。
 - 检查：`npm run test:web`、`npm run build:web`；后端完整 pytest 和真实代理联调见 [前端验证记录](verification/d1-frontend.md)。
@@ -142,6 +144,8 @@
 1. **会话与知识库范围控制（`P0-04`、`P0-06`）**：
    - 每次提问必须绑定至少 1 个（最多 20 个）已选知识库 `knowledgeBaseIds`；未选库时禁用发送并引导勾选。
    - 发送首条问题时若当前未创建会话，自动调用 `POST /sessions` 创建并切换至该会话；后续追问复用同一 `sessionId`，由后端维护多轮历史与指代消解。
+   - 历史列表及当前会话标题单行省略，悬停保留完整标题；不截断已保存的问答正文。
+   - 输入区“深度思考”默认关闭，将 thinkingEnabled 随本次提问发送；生成中及模型不支持时禁用，开启提示可能增加耗时/用量。刷新页面或退出登录后恢复关闭。
 2. **流式协议解析与增量渲染（`P0-07`）**：
    - 使用 `fetch('/api/sessions/{id}/runs', { method: 'POST', headers: { Authorization, 'Content-Type': 'application/json' }, body, signal })` 发起流式请求，从响应头读取 `X-Run-ID`。
    - 逐块解码 UTF-8 文本，按 `\n\n` 拆分 SSE 帧，提取 `data: ` 后的 JSON 并按 `sequence` 顺序消费五类事件：

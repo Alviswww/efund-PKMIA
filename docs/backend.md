@@ -57,6 +57,7 @@ Worker 用 `FOR UPDATE SKIP LOCKED` 领取，租约 180 秒，每批 Embedding �
 | API | 行为 |
 | --- | --- |
 | POST /auth/login | 返回 Bearer token |
+| GET /model-capabilities | 当前登录用户可用的模型能力：thinkingToggle（当前型号是否支持内部思考开关） |
 | GET /auth/me | 返回当前 token 对应的 `{ id, username }` |
 | GET/POST /knowledge-bases | 当前用户库列表／创建 |
 | GET/POST /knowledge-bases/{id}/folders | 目录列表／创建 |
@@ -69,13 +70,13 @@ Worker 用 `FOR UPDATE SKIP LOCKED` 领取，租约 180 秒，每批 Embedding �
 | GET/POST /sessions | 当前用户会话列表／创建；列表含首条问题摘要 title、最近运行时间 updated_at 和 knowledge_base_ids，最近活动优先，空会话排后 |
 | GET /sessions/{id}/runs | 当前用户会话运行，按 started_at、id 排序；含 id、state、error_code、started_at、finished_at、knowledge_base_ids、message_id |
 | GET /sessions/{id}/messages | 当前用户会话消息 |
-| POST /sessions/{id}/runs | question、knowledgeBaseIds；SSE 流，同会话并发 409 |
+| POST /sessions/{id}/runs | question、knowledgeBaseIds、可选 thinkingEnabled（严格布尔，默认 false）；SSE 流，同会话并发 409 |
 | GET /runs/{id}/events | 当前用户 run 的有序事件 |
 | GET /citations/{id} | 历史快照、当前名称、原文块（含 ordinal 便于向后阅读）或 available=false |
 
 模型工具为 `search_chunks(query, knowledgeBaseIds, topK)`、`list_files(knowledgeBaseId)`、`read_document(documentId, startBlock, maxBlocks)`，禁止额外参数。身份来自认证会话构造的 Scope，模型不能提供 user_id。未知资源与无权访问统一 `NOT_FOUND`，工具错误结构为 `{"error":{"code":"..."}}`。读取有字符上限，文件列表追加 metadata、size_bytes、media_type，超过 100 条及工具输出超限明确报错；大规模列表分页留待后续扩展。
 
-Python 主循环最多 6 轮；单 Agent 最多 10 次工具尝试，多 Agent 运行共享最多 16 次，总超时 150 秒，每次生成输出上限 4096 tokens；未知或非法工具也计数。上下文按字符保守限制（历史最多 12 条且 16000 字符，循环上下文最多 64000 字符），尚非精确 tokenizer 预算。流式使用 Chat Completions SSE，所有 HTTP 请求无自动重试。截断／断流、预算耗尽或无效引用标为失败，已收到内容为部分答案。客户端断开通过任务取消传播；崩溃遗留 run 在下次请求中经过 180 秒恢复窗口后标为 INTERRUPTED。
+Python 主循环最多 6 轮；单 Agent 最多 10 次工具尝试，多 Agent 运行共享最多 16 次，总超时 150 秒，回答及研究生成的输出上限为关闭思考时 4096 tokens、开启时 8192 tokens（思考与正文共用预算）；未知或非法工具也计数。上下文按字符保守限制（历史最多 12 条且 16000 字符，循环上下文最多 64000 字符），尚非精确 tokenizer 预算。流式使用 Chat Completions SSE，所有 HTTP 请求无自动重试。截断／断流、预算耗尽或无效引用标为失败，已收到内容为部分答案。客户端断开通过任务取消传播；崩溃遗留 run 在下次请求中经过 180 秒恢复窗口后标为 INTERRUPTED。
 
 当轮工具证据和重新鉴权的会话历史证据可获得 citationId；答案采用 `[cite:UUID]`。重复块复用 ID；编造、越界或失效的引用使 run 失败。迁移 `003_citation_messages.sql` 将引用主键改为 `(id, message_id)`，允许同一个有效引用分别关联多条回答，不改写历史审计记录。迁移 `002_run_message.sql` 为 agent_runs 增加唯一 message_id 外键，运行结束时与助手消息同事务写入；历史运行按会话内发起顺序匹配用户消息及其紧随的助手消息，崩溃后未生成助手消息的运行保持 null。迁移保留 001 校验和，并可重复执行。
 
@@ -89,7 +90,7 @@ Python 主循环最多 6 轮；单 Agent 最多 10 次工具尝试，多 Agent �
 
 简单单实体事实题直接检索。对比、A/C、多个基金代码或跨库问题触发一次 JSON 规划（20 秒，1200 输出 tokens）；失败降级为 ReAct 并发出阶段提示。`agent_plan.py` 校验规划与核验结构。研究子代理通过 asyncio.gather 在独立上下文内运行，每个最多 3 次只读工具调用、55 秒；共享 Scope、总工具预算和受 asyncio.Lock 保护的证据池。某子代理失败会保留其他结果，并将失败维度交给主控明确说明；取消运行会等待所有子任务取消完成。
 
-当前 GLM-5.1 / GLM-5 / GLM-4.7 / GLM-4.6 请求显式关闭内部思考，防止推理 token 占满 JSON/正文预算；不向其他兼容模型发送该供应商参数。[官方参数依据](https://docs.z.ai/guides/capabilities/thinking)，本模块另以真实服务和 MockTransport 验证。
+当前 GLM-5.1 / GLM-5 / GLM-4.7 / GLM-4.6 默认显式关闭内部思考，防止推理 token 占满 JSON/正文预算。用户可在提问中传 thinkingEnabled=true，为本轮回答、主控工具循环及资料研究子代理启用；选项保存在不可变的运行 Scope 中，不修改共享模型或全局设置，run_started 记录 thinkingEnabled。短 JSON 的 Planner/Verifier 始终关闭思考并保持原有输出预算。开启的回答/研究调用增加等量输出余量供思考使用（合计 8192 tokens），150 秒总时限和工具预算不变。内部推理不进入前端事件或回答。其他型号不发送 GLM 专用参数；开启请求返回 422 THINKING_UNSUPPORTED，且不创建 run 或用户消息。[官方参数依据](https://docs.z.ai/guides/capabilities/thinking)，本模块另以真实服务和 MockTransport 验证。
 
 复杂路径先收集草稿，再核对原文引用、实体/份额、报告期、费率单位及投资者/渠道/持有期条件；Verifier 最多 20 秒、900 输出 tokens。发现缺口或核验不可用时，只允许一次定向 search_chunks，再生成最终回答且不再开放工具。预算耗尽时附上核验限制。对于所引文档原文明示的报告送出日及准则施行日，另外执行确定性时效门禁（支持中文日期）；若准则晚于报告送出，限制为带引用的原文对照并明确暂不能判定历史合规，不根据报告期或文件名推测日期。简单路径直接流式输出；复杂路径的草稿不向客户端输出，核验/补检完成后按接收片段发射最终正文。模型判断仍有误判可能，不能把该门禁当作金融事实正确率保证或取代模块 C 的质量评测。
 

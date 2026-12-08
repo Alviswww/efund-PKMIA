@@ -39,6 +39,7 @@ class Scope:
     user: str
     session: str
     knowledge_bases: tuple[str,...]
+    thinking_enabled: bool = False
 
 
 async def execute(service,scope,name,args):
