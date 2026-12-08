@@ -1,5 +1,8 @@
 import { useEffect, useState } from "react";
-import { ChevronRight } from "lucide-react";
+import {
+  ChevronRight, Search, FolderOpen, FileText, Check,
+  LoaderCircle, CircleAlert, CircleStop,
+} from "lucide-react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import {
@@ -16,6 +19,8 @@ export interface Message {
   status: string;
   events: RunEvent[];
   error?: string;
+  startedAt?: number;
+  finishedAt?: number;
 }
 export function locator(value: Record<string, unknown> = {}) {
   return Object.entries(value)
@@ -30,54 +35,131 @@ const toolName: Record<string, string> = {
   list_files: "列出文件",
   read_document: "读取原文",
 };
-function Trace({ events, active }: { events: RunEvent[]; active: boolean }) {
+export function AgentActivityPanel({ message }: { message: Message }) {
+  const { events } = message;
+  const terminal = events.find((e) => e.type === "run_finished");
+  const active = message.status === "running" && !terminal;
+  const cancelled = (message.error || terminal?.errorCode) === "CANCELLED";
+  const failed = message.status === "failed" || terminal?.status === "failed";
+  const outcome = active ? "running"
+    : cancelled ? "cancelled" : failed ? "failed" : "completed";
   const tools = events.filter((e) => e.type === "tool_finished");
+  const turns = events.filter((e) => e.type === "turn_started");
+  const last = events
+    .filter((e) => ["turn_started", "tool_finished", "text_delta"].includes(e.type))
+    .at(-1);
+  const turn = turns.at(-1)?.turn || 1;
+  const stage = !events.length ? "正在连接执行服务…"
+    : last?.type === "text_delta" ? "正在生成核对结论…"
+    : last?.type === "tool_finished" ? "正在核对工具结果…"
+    : `正在第 ${turn} 轮推理…`;
   const [expanded, setExpanded] = useState(active);
+  const [now, setNow] = useState(Date.now);
   useEffect(() => setExpanded(active), [active]);
-  if (!events.length) return null;
+  useEffect(() => {
+    if (!active) return;
+    const timer = window.setInterval(() => setNow(Date.now()), 250);
+    return () => window.clearInterval(timer);
+  }, [active]);
+  // Live duration is measured by the browser; history uses persisted run timestamps.
+  const duration = message.startedAt !== undefined && (active || message.finishedAt !== undefined)
+    ? `${(Math.max(0, (active ? now : message.finishedAt!) - message.startedAt) / 1000).toFixed(1)} 秒`
+    : "耗时未记录";
+  const StatusIcon = active ? LoaderCircle
+    : cancelled ? CircleStop : failed ? CircleAlert : Check;
+  const steps = events.filter(
+    (e) => e.type === "turn_started" || e.type === "tool_finished",
+  );
+  // Reserved extension slots: rendered only when the backend actually emits them.
+  const plan = events.filter((e) => e.type === "plan_updated").at(-1);
+  const thinking = events
+    .filter((e) => e.type === "thinking_delta")
+    .map((e) => e.text || "")
+    .join("");
+  const agents = events.filter((e) => e.type === "subagent_started");
   return (
-    <div className="trace">
-      <button className="trace-toggle" onClick={() => setExpanded(!expanded)}>
+    <section className={`activity ${outcome}`} aria-label="Agent 执行进度">
+      <button
+        className="activity-toggle"
+        aria-expanded={expanded}
+        onClick={() => setExpanded(!expanded)}
+      >
+        <StatusIcon size={16} className={active ? "spin" : ""} />
+        <span className="activity-title" role="status">
+          {active ? stage : cancelled ? "已取消" : failed ? "核对失败" : "核对完成"}
+        </span>
+        <span className="activity-summary">
+          {turns.length} 轮 · {tools.length} 次工具调用 · {duration}
+        </span>
         <ChevronRight size={14} className={expanded ? "rotated" : ""} />
-        工具调用轨迹 · {tools.length} 步 {active ? "· 进行中" : ""}
       </button>
       {expanded && (
-        <ol>
-          {events
-            .filter(
-              (e) => e.type === "turn_started" || e.type === "tool_finished",
-            )
-            .map((e) => (
-              <li key={e.sequence}>
-                {e.type === "turn_started" ? (
-                  <span className="muted">第 {e.turn} 轮推理</span>
-                ) : (
-                  <>
-                    <strong>{toolName[e.tool!] || e.tool}</strong>
-                    <span
-                      className={
-                        "badge " +
-                        (e.status === "completed" ? "ready" : "failed")
-                      }
-                    >
-                      {e.status === "completed" ? "成功" : "失败"}
-                    </span>
-                    <p>
-                      {e.querySummary || "读取授权范围内资料"} ·{" "}
-                      {e.citations?.length || 0} 条证据
-                    </p>
-                    {e.error && (
-                      <p className="error">
-                        {errorText(new Error(e.error.code))}
+        <div className="activity-body">
+          {plan?.steps && (
+            <ul className="activity-plan">
+              {plan.steps.map((step, i) => <li key={i}>{step}</li>)}
+            </ul>
+          )}
+          {thinking && (
+            <details>
+              <summary>思考过程</summary>
+              <p>{thinking}</p>
+            </details>
+          )}
+          <ol className="activity-timeline">
+            {steps.map((e) => {
+              const Icon = e.type === "turn_started" ? LoaderCircle
+                : e.tool === "search_chunks" ? Search
+                : e.tool === "list_files" ? FolderOpen : FileText;
+              const pending = active && e === last && e.type === "turn_started";
+              return (
+                <li key={e.sequence}>
+                  <span className="activity-node">
+                    <Icon size={14} className={pending ? "spin" : ""} />
+                  </span>
+                  {e.type === "turn_started" ? (
+                    <>
+                      <strong>第 {e.turn} 轮推理</strong>
+                      {pending && <p className="pulse">正在分析问题，等待工具或正文…</p>}
+                    </>
+                  ) : (
+                    <>
+                      <strong>{toolName[e.tool!] || e.tool}</strong>
+                      <span className={"badge " + (e.status === "completed" ? "ready" : "failed")}>
+                        {e.status === "completed" ? "成功" : "失败"}
+                      </span>
+                      <p>
+                        {e.querySummary || "读取授权范围内资料"} · {e.citations?.length || 0} 条证据
                       </p>
-                    )}
-                  </>
-                )}
+                      {e.error && <p className="error">{errorText(new Error(e.error.code))}</p>}
+                    </>
+                  )}
+                </li>
+              );
+            })}
+            {active && !steps.length && (
+              <li>
+                <span className="activity-node"><LoaderCircle size={14} className="spin" /></span>
+                <p>正在连接，等待执行事件…</p>
               </li>
-            ))}
-        </ol>
+            )}
+            {last?.type === "text_delta" && (
+              <li>
+                <span className="activity-node"><FileText size={14} /></span>
+                <strong>{active ? "正在生成核对结论…" : failed ? "已保留部分内容" : "核对结论已生成"}</strong>
+              </li>
+            )}
+          </ol>
+          {agents.map((e) => (
+            <div className="activity-subagent" key={e.sequence}>
+              {e.agentName || "子任务"} · {events.some(
+                (end) => end.type === "subagent_finished" && end.agentId === e.agentId,
+              ) ? "已结束" : "进行中"}
+            </div>
+          ))}
+        </div>
       )}
-    </div>
+    </section>
   );
 }
 export function Answer({
@@ -96,12 +178,7 @@ export function Answer({
   const terminal = message.events.find((e) => e.type === "run_finished");
   return (
     <article className={"message " + message.role}>
-      <div className="message-label">
-        {message.role === "user" ? "你" : "PKMIA · 资料核对"}
-      </div>
-      {message.role === "assistant" && (
-        <Trace events={message.events} active={message.status === "running"} />
-      )}
+      {message.role === "assistant" && <AgentActivityPanel message={message} />}
       <div className="markdown">
         <Markdown
           remarkPlugins={[remarkGfm]}

@@ -57,6 +57,8 @@ interface Run {
   message_id: string | null;
   state: string;
   error_code: string | null;
+  started_at: string;
+  finished_at: string | null;
 }
 interface Block {
   ordinal?: number;
@@ -477,6 +479,11 @@ function App() {
           return {
             ...m,
             events: index < 0 ? [] : events[index],
+            startedAt: index < 0 ? undefined : Date.parse(runs[index].started_at),
+            finishedAt:
+              index < 0 || !runs[index].finished_at
+                ? undefined
+                : Date.parse(runs[index].finished_at!),
             error: index < 0 ? undefined : runs[index].error_code || undefined,
           };
         }),
@@ -525,6 +532,7 @@ function App() {
           role: "assistant",
           content: "",
           status: "running",
+          startedAt: Date.now(),
           events: [],
         },
       ]);
@@ -544,6 +552,7 @@ function App() {
           status:
             event.type === "run_finished" ? event.status || "failed" : m.status,
           error: event.errorCode || m.error,
+          finishedAt: event.type === "run_finished" ? Date.now() : m.finishedAt,
         }));
       });
     } catch (e) {
@@ -551,6 +560,7 @@ function App() {
       update((m) => ({
         ...m,
         status: "failed",
+        finishedAt: Date.now(),
         error: cancelled
           ? "CANCELLED"
           : e instanceof Error
@@ -656,13 +666,15 @@ function App() {
     return (
       <div className="login-page">
         <div className="login-intro">
-          <BookOpen size={36} />
+          <div className="login-brand">
+            <img src="/brand/efund-logo.png" alt="易方达基金" />
+            <span>PKMIA · 个人知识管理助手</span>
+          </div>
           <h1>
             让每一个结论，
             <br />
             都有据可查。
           </h1>
-          <p>PKMIA / 个人知识管理助手</p>
           <p className="muted">基金产品资料 · 定期报告 · 多文档核对</p>
         </div>
         <form
@@ -892,7 +904,7 @@ function App() {
                     : folder === "root"
                       ? "根目录"
                       : folderPath(folders, folder)}{" "}
-                  · {docs.length} 份资料
+                  · {visible.length} 份资料
                 </p>
               </div>
               <div className="actions">

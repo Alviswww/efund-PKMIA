@@ -55,6 +55,10 @@ export interface RunEvent {
   type: string;
   runId: string;
   sequence: number;
+  // Optional payloads reserved for future SSE extensions; current backend emits none.
+  steps?: string[];
+  agentId?: string;
+  agentName?: string;
   text?: string;
   turn?: number;
   tool?: string;
