@@ -1,0 +1,96 @@
+# D1-B 后端设计与运行
+
+范围：PostgreSQL + pgvector 迁移、PG 入库队列、PDF/DOCX/TXT 库解析、混合检索、FastAPI 显式工具循环与三个真实只读工具。前端、独立 MCP、20 条金融质量评测、完整交付材料属于后续模块。
+
+## 本地运行
+
+前提：Docker/Compose、Python 3.12+、uv，已有可访问的 OpenAI 兼容模型与 Embedding 配置。保留已有 `.env`，按根目录 `.env.example` 补齐数据库密码、两个连接串、1024 维 Embedding 及演示账号密码。初始化管理员与应用角色必须使用不同密码。Python 运行时默认单次输出 2048 tokens；TS 基线的 512 配置不控制 Python 运行时。
+
+```sh
+uv sync --project services/backend --frozen
+# 根目录启动数据库；不清除命名卷。
+docker compose up -d db
+cd services/backend
+.venv/bin/python -m pkmia.probe
+.venv/bin/python -m pkmia.migrate
+.venv/bin/python -m pkmia.cli seed
+.venv/bin/python -m uvicorn pkmia.api:app --host 127.0.0.1 --port 8000
+# 另一个终端，同一目录
+.venv/bin/python -m pkmia.worker
+```
+
+在线接口文档位于 `http://127.0.0.1:8000/docs`。先通过 `/auth/login` 获取 Bearer token，再进行业务调用。两个预置账号各有独立用户 ID；不提供公开注册。已有账号 seed 不重设密码。Token 12 小时有效，数据库仅存 SHA-256。上传原文件存储在 `artifacts/files`（可配置）；数据库卷与文件目录都需要备份。本机已有其他容器占用 5432，因此本次 `.env` 使用 `PKMIA_DB_PORT=55432`，连接串也使用 55432；原有容器和卷未修改。本 compose 使用独立卷 `pkmia_d1b_pgdata`。
+
+数据库迁移用管理员连接串执行；应用和 worker 只用 `pkmia_app`（非超级用户、无 BYPASSRLS）。首版应用 SQL 显式验证所有者／库范围，未启用 RLS，不声称具有数据库级租户隔离。SQL 迁移含校验和和事务锁，已应用后修改维度会拒绝启动迁移；模型或预处理配置变化同样要求显式重建，不能混用向量。容器中已装扩展不等于数据库已启用扩展，扩展在迁移阶段创建。
+
+## 数据与一致性
+
+| 表 | 用途与约束 |
+| --- | --- |
+| users / auth_tokens | 预置用户、scrypt 密码摘要、过期 Bearer token 摘要 |
+| knowledge_bases / folders | 用户所有权、库内自引用目录外键；目录移动串行并检查祖先链 |
+| documents | 稳定 ID、当前库与目录、SHA-256、存储键、状态、删除墓碑；未删除记录库内内容哈希唯一 |
+| document_versions | 稳定版本、解析器版本、Embedding profile、人工提供的来源元信息、错误码 |
+| embedding_profiles | 模型、维度、预处理版本；当前数据库只接受一个 profile |
+| source_blocks | 版本内有序的原文、类型及真实位置；版本与序号唯一 |
+| chunks | 原文块对应的检索片段、结构化前缀、全文字段与定维向量；版本与序号唯一 |
+| ingestion_jobs | 排队／运行／完成／失败／取消、尝试次数、可用时间、租约、领取令牌；每版本至多一个活动任务 |
+| sessions / messages | 用户归属、多轮消息顺序及完成／失败状态 |
+| agent_runs / run_events | 每会话至多一个活动 run；有序脱敏事件、完成状态和可获得用量 |
+| citations | 消息与版本／块定位及名称位置快照；block ID 不设外键，以允许删除正文后保留引用墓碑 |
+| audit_events | 操作者、动作、资源与版本、时间和结果；普通数据库审计记录，不具备防篡改保证 |
+
+去重按同用户同库原文件字节 SHA-256；跨目录重复返回已有文件，跨库独立文件／存储／索引。相同名字不同内容允许共存。跨库移动遇同内容冲突返回 `409`，不自动合并。重命名／移动保留文档、版本和块 ID。
+
+上传文件先落受控目录，文档与任务同事务创建；事务失败清理文件。数据库和文件系统不是跨系统事务，进程在落盘后提交前崩溃可能遗留孤儿文件；当前不提供自动孤儿回收。删除先在事务中标记不可见、取消任务、清除片段与解析正文，再幂等删除原文件；重试 DELETE 可继续清理崩溃遗留文件。
+
+Worker 用 `FOR UPDATE SKIP LOCKED` 领取，租约 180 秒，每批 Embedding 前续租。外部调用期间不持有数据库事务。发布前再次锁文档和任务并校验租约、领取令牌、当前版本及未删除状态；过期 worker 不能覆盖新领取者。崩溃任务租约到期后可重领，最多 3 次；明确失败后可手动重试。成功结果在同一事务发布，ready 前不参与检索。worker 每秒轮询，没有 Redis/Celery。
+
+## 解析与检索
+
+支持文本型 PDF、DOCX、UTF-8 TXT。当前上限：20 MiB 文件、PDF 500 页、DOCX 解压内容 50 MiB、解析正文 200 万字符。PDF 空文字页返回 `OCR_REQUIRED`；不把扫描件当成功。PDF 保留页码及字符区间；DOCX 按正文元素顺序保留段落与表格，表格用行／制表符表达；TXT 保留行号。复杂 PDF 表格、图表语义、OCR 与高亮未覆盖。
+
+每个原文块最多 2400 字符，对应一个检索片段。前缀包括文件名、位置和用户提供的基金代码／份额／报告期；未知元数据不推测。检索先约束用户与库，再分别取向量和关键词候选各最多 40 条，以 `1/(60+rank)` RRF 融合，按原文内容哈希去重，返回 topK。全文使用 simple 配置，中文由 trigram 和字面匹配补充；该基线不等于专业中文分词方案。RRF 分数不是概率或置信度。当前为精确向量扫描，尚无 ANN 容量主张。
+
+## HTTP 与工具契约
+
+| API | 行为 |
+| --- | --- |
+| POST /auth/login | 返回 Bearer token |
+| GET/POST /knowledge-bases | 当前用户库列表／创建 |
+| GET/POST /knowledge-bases/{id}/folders | 目录列表／创建 |
+| PATCH /folders/{id} | 重命名并设置父目录 |
+| GET/POST /knowledge-bases/{id}/documents | 文件列表／multipart 上传（202，去重可返回已有文件） |
+| GET/PATCH/DELETE /documents/{id} | 状态／重命名及移动／幂等删除 |
+| POST /documents/{id}/retry | 仅失败状态可重试 |
+| GET /documents/{id}/blocks | startBlock 从 0 开始，maxBlocks 1～20；返回 nextBlock |
+| GET /search | query、重复 knowledgeBaseIds 参数、topK 1～10 |
+| POST /sessions | 创建持久会话 |
+| GET /sessions/{id}/messages | 当前用户会话消息 |
+| POST /sessions/{id}/runs | question、knowledgeBaseIds；SSE 流，同会话并发 409 |
+| GET /runs/{id}/events | 当前用户 run 的有序事件 |
+| GET /citations/{id} | 历史快照、当前名称、原文块或 available=false |
+
+模型工具为 `search_chunks(query, knowledgeBaseIds, topK)`、`list_files(knowledgeBaseId)`、`read_document(documentId, startBlock, maxBlocks)`，禁止额外参数。身份来自认证会话构造的 Scope，模型不能提供 user_id。未知资源与无权访问统一 `NOT_FOUND`，工具错误结构为 `{"error":{"code":"..."}}`。读取有字符上限，文件列表超过 100 条及工具输出超限明确报错；大规模列表分页留待后续扩展。
+
+Python 显式循环默认 6 轮、10 次工具尝试、串行工具、120 秒、每轮输出 2048 tokens；未知或非法工具也计数。上下文按字符保守限制（历史最多 12 条且 16000 字符，循环上下文最多 64000 字符），尚非精确 tokenizer 预算。流式使用 Chat Completions SSE，所有 HTTP 请求无自动重试。截断／断流、预算耗尽或无效引用标为失败，已收到内容为部分答案。客户端断开通过任务取消传播；崩溃遗留 run 在下次请求中经过 150 秒恢复窗口后标为 INTERRUPTED。
+
+工具返回的证据才可获得 citationId；答案采用 `[cite:UUID]`。重复块复用 ID；编造的引用使 run 失败。历史回答及当时名称位置保留；删除后正文不可读，来源不可用，重新上传不接续旧引用。对历史回答中已经出现的摘录不做追溯擦除。
+
+事件沿用 run_started、turn_started、text_delta、tool_finished、run_finished，带 runId 和递增 sequence。tool_finished 展示查询摘要和引用元数据，仅允许会话所有者读取；不输出密钥、请求头、内部推理、完整工具结果或上游异常。用量缺失时为 null，费用未核验始终 null。事件表包含回答文本，因此与会话同属私有数据。
+
+## 验证
+
+```sh
+cd services/backend
+# 无数据库的解析单测；数据库项明确 skip
+.venv/bin/python -m pytest -q
+# 迁移本地数据库后，PG 集成测试（自动创建并清理独立临时数据库，需要管理员连接）
+PKMIA_TEST_DB=1 .venv/bin/python -m pytest -q
+# 真实 HTTP、三格式入库、混合检索、工具循环与多轮（消耗少量模型额度）
+.venv/bin/python -m pkmia.live_verify --samples /path/to/public/efund-data
+```
+
+真实验证器仅选定基金 PDF、基金费率 DOCX 和公开公告 TXT，不读取目录内 API 使用说明。真实结果与模拟模型工程测试分开记录，证据见 [D1-B 验证](verification/d1-backend.md)。Q-09 独立模型复现边界仍待确定，不据本地启动标记 C-03 全部通过。
+
+迁移重放、数据库容器重启和备份恢复验证命令：`.venv/bin/python -m pkmia.verify_persistence`。只在没有活动入库／对话请求时执行；会重启本 compose 的 db 并创建、清理临时恢复库，原文件与数据库备份均保存在忽略的 artifacts 下。

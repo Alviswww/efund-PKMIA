@@ -2,6 +2,7 @@
 /AGENTS.md
 /docs/status.md
 /docs/decisions.md
+/docs/ai-workflow.md
 /docs/sources/
 
 # Local runtime credentials; keep only a sanitized example in version control.

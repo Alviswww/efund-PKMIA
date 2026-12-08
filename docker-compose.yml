@@ -1,0 +1,23 @@
+# D1-B local database. Application and worker run using the backend commands.
+name: pkmia
+services:
+  db:
+    image: pgvector/pgvector:0.8.7-pg17-bookworm
+    environment:
+      POSTGRES_DB: pkmia
+      POSTGRES_USER: pkmia_admin
+      POSTGRES_PASSWORD: ${PKMIA_DB_PASSWORD:?Set PKMIA_DB_PASSWORD in the local .env}
+    ports:
+      - "127.0.0.1:${PKMIA_DB_PORT:-5432}:5432"
+    volumes:
+      - d1b_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U pkmia_admin -d pkmia"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
+    restart: unless-stopped
+    shm_size: 128mb
+volumes:
+  d1b_pgdata:

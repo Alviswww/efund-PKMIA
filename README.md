@@ -2,7 +2,7 @@
 
 个人知识管理智能助手。项目将知识库管理、文档解析和检索封装为 Agent 可自主调用的工具，提供多轮对话、流式回答、可追溯引用及可查看的调用过程。
 
-当前推进 D1：已实现独立的 pi 运行模块、知识库工具契约及模型能力探测脚本。工程测试使用本机模拟模型接口；尚未完成真实服务兼容性验证、知识库后端、前端或可运行的完整 Demo。
+当前推进 D1-B：新增 FastAPI Python 显式工具循环、PostgreSQL + pgvector、PG 入库队列及三个真实工具；实现和验证状态见后端文档与验证记录。D1-A TypeScript 模块保留为协议对照基线。前端、独立 MCP 和完整 Demo 尚未完成。
 
 ## 项目入口
 
@@ -12,6 +12,9 @@
 - [技术方案评审](docs/architecture-options.md)：已批准选型的理由、替代方案、代价与待补实测证据，以及金融场景、并发及可靠性验证设计。
 - [Agent 运行模块](docs/agent-runtime.md)：代码边界、工具／事件契约、配置、探测步骤及已知限制。
 - [D1 首个模块验证](docs/verification/d1-agent-runtime.md)：工程测试证据与尚未验证的事项。
+
+- [D1-B 验证结果](docs/verification/d1-backend.md)：19 项工程测试、三格式真实模型闭环与重启／恢复证据。
+- [D1-B 后端设计与运行](docs/backend.md)：Schema、API、队列与删除语义、配置、启动及测试。
 
 ## 启动与验证
 
@@ -32,7 +35,7 @@ npm run probe:model -- --live
 
 该命令使用少量自编资料，最多三次模型轮次及两次 Embedding 请求，不自动重试；会消耗已有 API 额度。脱敏控制台结果指向本地 `artifacts/model-probe.json`，其中模型标识仍属于本地配置资料，整个目录不入库。配置、结果说明见 [模块文档](docs/agent-runtime.md)。
 
-完整应用的一条命令启动尚未实现；上述命令仅用于首个模块验证，不能替代应用验收。后续补齐 Docker Compose、数据模型、HTTP API、业务评测和演示材料。
+D1-B 数据库通过 `docker compose up -d db` 启动；Python 后端迁移、worker 和 API 的命令见 [后端运行说明](docs/backend.md)。完整应用的一条命令启动尚未验收，以上不替代前端、MCP、业务评测和完整交付验收。
 
 ## 模型服务资源
 

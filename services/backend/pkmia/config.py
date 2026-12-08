@@ -1,0 +1,41 @@
+import json
+import os
+from dataclasses import dataclass
+from pathlib import Path
+from urllib.parse import urlsplit
+from dotenv import load_dotenv
+
+ROOT = Path(__file__).resolve().parents[3]
+
+
+@dataclass
+class Settings:
+    database_url: str
+    admin_url: str
+    storage: Path
+    base_url: str
+    api_key: str
+    chat_model: str
+    embedding_model: str
+    headers: dict
+    dimensions: int = 1024
+    output_tokens: int = 2048
+
+    @classmethod
+    def load(cls):
+        load_dotenv(ROOT / '.env')
+        base = os.getenv('PKMIA_MODEL_BASE_URL', '').rstrip('/')
+        url = urlsplit(base)
+        if base and (url.username or url.password or url.query or url.fragment or
+                     (url.scheme != 'https' and not (url.scheme == 'http' and url.hostname in ('localhost', '127.0.0.1')))):
+            raise ValueError('Invalid PKMIA_MODEL_BASE_URL')
+        headers = json.loads(os.getenv('PKMIA_MODEL_HEADERS_JSON', '{}'))
+        if not isinstance(headers, dict) or any(not isinstance(k, str) or not isinstance(v, str) or
+                k.lower() in ('authorization', 'host', 'content-length', 'content-type') or '\n' in k + v or '\r' in k + v
+                for k, v in headers.items()):
+            raise ValueError('Invalid PKMIA_MODEL_HEADERS_JSON')
+        return cls(os.getenv('PKMIA_DATABASE_URL', ''), os.getenv('PKMIA_ADMIN_DATABASE_URL', ''),
+                   Path(os.getenv('PKMIA_STORAGE_DIR', str(ROOT / 'artifacts/files'))), base,
+                   os.getenv('PKMIA_MODEL_API_KEY', ''), os.getenv('PKMIA_CHAT_MODEL', ''),
+                   os.getenv('PKMIA_EMBEDDING_MODEL', ''), headers,
+                   int(os.getenv('PKMIA_EMBEDDING_DIMENSIONS', '1024')))
