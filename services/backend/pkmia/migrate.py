@@ -32,6 +32,16 @@ def migrate(settings):
         if not old:
             conn.execute(source)
             conn.execute("INSERT INTO schema_migrations VALUES ('001',%s)", (checksum,))
+        for path in sorted((Path(__file__).resolve().parents[1] / 'migrations').glob('*.sql')):
+            version=path.stem.split('_')[0]
+            if version=='001': continue
+            source=path.read_text()
+            checksum=hashlib.sha256(source.encode()).hexdigest()
+            old=conn.execute('SELECT checksum FROM schema_migrations WHERE version=%s',(version,)).fetchone()
+            if old and old[0]!=checksum: raise ValueError('Migration checksum mismatch; explicit rebuild required')
+            if not old:
+                conn.execute(source)
+                conn.execute('INSERT INTO schema_migrations VALUES (%s,%s)',(version,checksum))
         if not conn.execute("SELECT 1 FROM pg_roles WHERE rolname='pkmia_app'").fetchone():
             conn.execute('CREATE ROLE pkmia_app LOGIN NOSUPERUSER NOBYPASSRLS')
         conn.execute(sql.SQL('ALTER ROLE pkmia_app PASSWORD {}').format(sql.Literal(password)))

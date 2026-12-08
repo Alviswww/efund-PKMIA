@@ -2,7 +2,7 @@
 
 个人知识管理智能助手。项目将知识库管理、文档解析和检索封装为 Agent 可自主调用的工具，提供多轮对话、流式回答、可追溯引用及可查看的调用过程。
 
-当前推进 D1-B：新增 FastAPI Python 显式工具循环、PostgreSQL + pgvector、PG 入库队列及三个真实工具；实现和验证状态见后端文档与验证记录。D1-A TypeScript 模块保留为协议对照基线。前端、独立 MCP 和完整 Demo 尚未完成。
+当前推进 D1-B：新增 FastAPI Python 显式工具循环、PostgreSQL + pgvector、PG 入库队列及三个真实工具；实现和验证状态见后端文档与验证记录。D1-A TypeScript 模块保留为协议对照基线。React 前端代码与核心单测已落地，真实 HTTP 代理联调通过；完整浏览器清单仍待补验，独立 MCP 和完整 Demo 尚未完成。
 
 ## 项目入口
 
@@ -15,6 +15,9 @@
 
 - [D1-B 验证结果](docs/verification/d1-backend.md)：19 项工程测试、三格式真实模型闭环与重启／恢复证据。
 - [D1-B 后端设计与运行](docs/backend.md)：Schema、API、队列与删除语义、配置、启动及测试。
+
+- [前端方案与运行](docs/frontend-plan.md)：已确认方案、实现入口及开发命令。
+- [前端验证结果](docs/verification/d1-frontend.md)：单测、真实代理联调及浏览器未覆盖边界。
 
 ## 启动与验证
 
@@ -34,6 +37,20 @@ npm run probe:model -- --live
 ```
 
 该命令使用少量自编资料，最多三次模型轮次及两次 Embedding 请求，不自动重试；会消耗已有 API 额度。脱敏控制台结果指向本地 `artifacts/model-probe.json`，其中模型标识仍属于本地配置资料，整个目录不入库。配置、结果说明见 [模块文档](docs/agent-runtime.md)。
+
+前端（后端 API 与 worker 须按后端说明另行启动）：
+
+```sh
+# 先应用后端新增迁移，再启动 API / worker
+cd services/backend
+.venv/bin/python -m pkmia.migrate
+cd ../..
+npm run dev:web     # http://127.0.0.1:5173；/api 代理到 127.0.0.1:8000
+npm run test:web    # 8 项核心单测
+npm run build:web  # TypeScript 类型检查与生产静态构建
+```
+
+前端仅保存 Bearer token 到 sessionStorage，不读取根目录 `.env`。生产静态产物在 `services/web/dist`；Vite 开发代理不属于生产部署，生产同源反向代理与完整一条命令部署仍待后续模块。
 
 D1-B 数据库通过 `docker compose up -d db` 启动；Python 后端迁移、worker 和 API 的命令见 [后端运行说明](docs/backend.md)。完整应用的一条命令启动尚未验收，以上不替代前端、MCP、业务评测和完整交付验收。
 

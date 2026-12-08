@@ -20,3 +20,6 @@ __pycache__/
 coverage/
 /artifacts/
 .DS_Store
+
+# TypeScript incremental build metadata.
+*.tsbuildinfo

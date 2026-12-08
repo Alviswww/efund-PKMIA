@@ -64,6 +64,10 @@ def create_app(settings=None,model=None):
     @app.post('/auth/login')
     def sign_in(body:Login): return {'access_token':login(db,body.username,body.password),'token_type':'bearer'}
 
+    @app.get('/auth/me')
+    def me(u:User):
+        with db.tx() as c: return c.execute('SELECT id,username FROM users WHERE id=%s',(u,)).fetchone()
+
     @app.get('/knowledge-bases')
     def knowledge_bases(u:User):
         with db.tx() as c: return c.execute('SELECT id,name FROM knowledge_bases WHERE owner_id=%s ORDER BY id',(u,)).fetchall()
@@ -119,6 +123,21 @@ def create_app(settings=None,model=None):
     async def search(u:User,query:str=Query(min_length=1,max_length=2000),knowledgeBaseIds:list[UUID]=Query(),topK:int=Query(5,ge=1,le=10)):
         return await service.search(u,knowledgeBaseIds,query,topK)
 
+    @app.get('/sessions')
+    def sessions(u:User):
+        with db.tx() as c:
+            return c.execute("SELECT s.id,coalesce(m.title,'新会话') AS title,r.started_at AS updated_at,"
+                'coalesce(r.knowledge_base_ids,ARRAY[]::uuid[]) AS knowledge_base_ids FROM sessions s '
+                "LEFT JOIN LATERAL (SELECT left(content,80) AS title FROM messages WHERE session_id=s.id AND role='user' ORDER BY ordinal LIMIT 1) m ON true "
+                'LEFT JOIN LATERAL (SELECT started_at,knowledge_base_ids FROM agent_runs WHERE session_id=s.id ORDER BY started_at DESC,id DESC LIMIT 1) r ON true '
+                'WHERE s.owner_id=%s ORDER BY r.started_at DESC NULLS LAST,s.id',(u,)).fetchall()
+
+    @app.get('/sessions/{ident}/runs')
+    def runs(ident:UUID,u:User):
+        with db.tx() as c:
+            if not c.execute('SELECT 1 FROM sessions WHERE id=%s AND owner_id=%s',(ident,u)).fetchone(): raise DomainError('NOT_FOUND',404)
+            return c.execute('SELECT id,state,error_code,started_at,finished_at,knowledge_base_ids,message_id FROM agent_runs WHERE session_id=%s ORDER BY started_at,id',(ident,)).fetchall()
+
     @app.post('/sessions',status_code=201)
     def session(u:User):
         ident=uuid4()
@@ -154,7 +173,7 @@ def create_app(settings=None,model=None):
             if not r: raise DomainError('NOT_FOUND',404)
             try: doc=service.document(c,u,r['document_id'])
             except DomainError: return {'available':False,'snapshot':r['snapshot']}
-            b=c.execute('SELECT text,locator FROM source_blocks WHERE id=%s AND version_id=%s',(r['block_id'],r['version_id'])).fetchone()
+            b=c.execute('SELECT text,locator,ordinal FROM source_blocks WHERE id=%s AND version_id=%s',(r['block_id'],r['version_id'])).fetchone()
             return {'available':bool(b),'snapshot':r['snapshot'],'currentName':doc['name'],'block':b}
     return app
 

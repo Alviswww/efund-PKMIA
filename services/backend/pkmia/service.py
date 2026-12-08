@@ -108,7 +108,7 @@ class Service:
     def files(self, user, kb):
         with self.db.tx() as c:
             self.authorize(c,user,[kb])
-            rows = c.execute('SELECT d.id,d.name,d.status,d.folder_id,v.id AS version_id,v.version_no,v.error_code '
+            rows = c.execute('SELECT d.id,d.name,d.status,d.folder_id,v.id AS version_id,v.version_no,v.error_code,v.metadata,d.size_bytes,d.media_type '
                 'FROM documents d JOIN document_versions v ON v.id=d.current_version_id '
                 'WHERE d.knowledge_base_id=%s AND d.deleted_at IS NULL ORDER BY d.id LIMIT 101', (kb,)).fetchall()
             if len(rows)>100: raise DomainError('OUTPUT_LIMIT')

@@ -1,11 +1,19 @@
 {
   "name": "pkmia",
   "private": true,
-  "workspaces": ["services/agent-runtime"],
-  "engines": { "node": ">=24.0.0 <25" },
+  "workspaces": [
+    "services/agent-runtime",
+    "services/web"
+  ],
+  "engines": {
+    "node": ">=24.0.0 <25"
+  },
   "scripts": {
     "build": "npm run build --workspace @pkmia/agent-runtime",
     "test": "npm run build && node --test services/agent-runtime/dist/test/*.test.js",
-    "probe:model": "npm run build && node --env-file=.env services/agent-runtime/dist/src/probe.js"
+    "probe:model": "npm run build && node --env-file=.env services/agent-runtime/dist/src/probe.js",
+    "dev:web": "npm run dev --workspace @pkmia/web",
+    "build:web": "npm run build --workspace @pkmia/web",
+    "test:web": "npm run test --workspace @pkmia/web"
   }
 }

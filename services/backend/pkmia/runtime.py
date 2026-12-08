@@ -137,6 +137,6 @@ class Runtime:
                 complete_usage=None
                 if usage and all(u is not None for u in usage):
                     complete_usage={k:sum(u.get(k,0) for u in usage) for k in ('prompt_tokens','completion_tokens','total_tokens')}
-                c.execute('UPDATE agent_runs SET state=%s,error_code=%s,finished_at=now(),usage=%s WHERE id=%s',
-                          ('failed' if error else 'completed',error,Jsonb(complete_usage),run))
+                c.execute('UPDATE agent_runs SET state=%s,error_code=%s,finished_at=now(),usage=%s,message_id=%s WHERE id=%s',
+                          ('failed' if error else 'completed',error,Jsonb(complete_usage),mid,run))
         yield event('run_finished',status='failed' if error else 'completed',errorCode=error,usage=complete_usage,cost=None)

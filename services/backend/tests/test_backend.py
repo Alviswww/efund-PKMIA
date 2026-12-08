@@ -260,10 +260,24 @@ def test_http_stream_and_deleted_citation(system):
         client.headers['Authorization']='Bearer '+token
         doc=client.post('/knowledge-bases/'+kb+'/documents',files={'file':('evidence.txt',b'fund 123456')}).json()['id']
         asyncio.run(Worker(app.state.service.db,svc.s,FakeModel()).once())
+        assert client.get('/auth/me').json()['id']==str(u)
         session=client.post('/sessions').json()['id']
+        assert any(x['id']==session for x in client.get('/sessions').json())
         response=client.post('/sessions/'+session+'/runs',json={'question':'核对代码','knowledgeBaseIds':[kb]})
         events=[json.loads(line[6:]) for line in response.text.splitlines() if line.startswith('data: ')]
         assert events[-1]['status']=='completed'
+        runs=client.get('/sessions/'+session+'/runs').json()
+        messages=client.get('/sessions/'+session+'/messages').json()
+        assert runs[0]['id']==response.headers['x-run-id']
+        assert runs[0]['message_id']==messages[-1]['id']
+        assert runs[0]['knowledge_base_ids']==[kb]
+        assert client.get('/sessions').json()[0]['title']=='核对代码'
+        with svc.db.tx() as c: othername=c.execute('SELECT username FROM users WHERE id=%s',(system[2],)).fetchone()['username']
+        other_token=client.post('/auth/login',json={'username':othername,'password':'test-password'}).json()['access_token']
+        other_headers={'Authorization':'Bearer '+other_token}
+        assert client.get('/sessions',headers=other_headers).json()==[]
+        for path in ('/sessions/'+session+'/runs','/sessions/'+session+'/messages','/runs/'+runs[0]['id']+'/events'):
+            assert client.get(path,headers=other_headers).status_code==404
         citation=next(e['citations'][0]['citationId'] for e in events if e['type']=='tool_finished' and e['citations'])
         assert client.get('/citations/'+citation).json()['available']
         assert client.patch('/documents/'+doc,json={'name':'new.txt','knowledgeBaseId':kb}).status_code==200
@@ -315,3 +329,23 @@ def test_query_summary_redacts_known_credentials():
     s=replace(Settings.load(),api_key='sk-example-secret-1234',base_url='https://private.example',headers={'X-Identity':'private-identity'})
     summary=safe_summary('sk-example-secret-1234 https://private.example private-identity Bearer abc-123 fund code',s)
     assert summary=='[redacted] [redacted] [redacted] Bearer [redacted] fund code'
+
+
+def test_http_session_discovery_contract(system):
+    svc,u,_,kb,_=system
+    with svc.db.tx() as c: username=c.execute('SELECT username FROM users WHERE id=%s',(u,)).fetchone()['username']
+    with TestClient(create_app(svc.s,FakeModel())) as client:
+        for path in ('/auth/me','/sessions','/sessions/'+str(uuid4())+'/runs'):
+            assert client.get(path).status_code==401
+        token=client.post('/auth/login',json={'username':username,'password':'test-password'}).json()['access_token']
+        client.headers['Authorization']='Bearer '+token
+        assert client.get('/auth/me').json()=={'id':str(u),'username':username}
+        empty=client.post('/sessions').json()['id']
+        assert client.get('/sessions').json()[0]['knowledge_base_ids']==[]
+        active=client.post('/sessions').json()['id']
+        client.post('/sessions/'+active+'/runs',json={'question':'title','knowledgeBaseIds':[kb]})
+        listed=client.get('/sessions').json()
+        assert [s['id'] for s in listed]==[active,empty]
+        assert listed[0]['title']=='title' and listed[0]['knowledge_base_ids']==[kb]
+        assert client.get('/sessions/'+empty+'/runs').json()==[]
+        assert client.get('/sessions/'+str(uuid4())+'/runs').status_code==404
