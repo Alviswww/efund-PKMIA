@@ -55,7 +55,7 @@ export interface RunEvent {
   type: string;
   runId: string;
   sequence: number;
-  // Optional payloads reserved for future SSE extensions; current backend emits none.
+  // Optional payloads emitted by the adaptive runtime.
   steps?: string[];
   agentId?: string;
   agentName?: string;

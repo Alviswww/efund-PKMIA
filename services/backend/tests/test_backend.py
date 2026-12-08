@@ -1,6 +1,7 @@
 import asyncio
 import json
 import os
+import re
 from dataclasses import replace
 from io import BytesIO
 from uuid import uuid4
@@ -29,7 +30,7 @@ class FakeModel:
             text='已核对'+(f'[cite:{ref}]' if ref else '。')
             yield {'choices':[{'delta':{'content':text},'finish_reason':'stop'}],'usage':{'total_tokens':10}}
         else:
-            ids=messages[0]['content'].split('允许知识库：')[1].split(',')
+            ids=messages[0]['content'].split('允许知识库：')[1].split('\n')[0].split(',')
             yield {'choices':[{'delta':{'tool_calls':[{'index':0,'id':'call_1','function':{'name':'search_chunks','arguments':json.dumps({'query':'基金代码','knowledgeBaseIds':ids,'topK':2})}}]},'finish_reason':'tool_calls'}],'usage':{'total_tokens':10}}
 
 
@@ -349,3 +350,234 @@ def test_http_session_discovery_contract(system):
         assert listed[0]['title']=='title' and listed[0]['knowledge_base_ids']==[kb]
         assert client.get('/sessions/'+empty+'/runs').json()==[]
         assert client.get('/sessions/'+str(uuid4())+'/runs').status_code==404
+
+
+async def agent_case(system, model, question='比较A与C费率', ids=None, session=None):
+    svc,u,_,kb,_=system
+    svc.model=model
+    if session is None:
+        session=uuid4()
+        with svc.db.tx() as c: c.execute('INSERT INTO sessions VALUES (%s,%s)',(session,u))
+    runtime=Runtime(svc)
+    rid,scope,context=runtime.begin(u,session,ids or [kb],question)
+    events=[e async for e in runtime.events(rid,scope,context)]
+    return events,session
+
+
+class PlannedModel(FakeModel):
+    def __init__(self, fail=False, refine=False, bad_plan=False):
+        super().__init__(); self.fail=fail; self.refine=refine; self.bad_plan=bad_plan
+        self.verifications=0; self.plans=0; self.active=0; self.peak=0
+    async def structured(self,purpose,instruction,data):
+        if purpose=='planner':
+            self.plans+=1
+            if self.bad_plan: return {'mode':'invalid'},None
+            return {'mode':'multi_agent','steps':['核查A份额','核查C份额'],
+                    'subtasks':[{'agentName':x+'核查员','focusQuery':x+'份额费率'} for x in ('A','C')]}, {'total_tokens':5}
+        self.verifications+=1
+        return {'sufficient':not self.refine,'gaps':['缺报告期'] if self.refine else [],'refineQuery':'报告期费率'}, {'total_tokens':5}
+    async def stream(self,messages,tools):
+        research='你是只读资料核查员' in messages[0]['content']
+        if research:
+            self.active+=1; self.peak=max(self.peak,self.active)
+            try:
+                await asyncio.sleep(.01)
+                if self.fail and messages[1]['content'].startswith('C'): raise DomainError('MODEL_FAILED')
+                async for x in super().stream(messages,tools): yield x
+            finally: self.active-=1
+        elif messages[-1]['role']=='tool':
+            async for x in super().stream(messages,tools): yield x
+        elif '证据包' in messages[-1]['content'] or '核验补检' in messages[-1]['content'] or '固定检索结果' in messages[-1]['content']:
+            refs=re.findall(r'\[cite:([^\]]+)\]|"citationId": "([^"]+)"',messages[-1]['content'])
+            cid=next((a or b for a,b in refs),None)
+            yield {'choices':[{'delta':{'content':'费率核查'+(f'[cite:{cid}]' if cid else '无证据')},'finish_reason':'stop'}],'usage':{'total_tokens':5}}
+        else:
+            async for x in super().stream(messages,tools): yield x
+
+
+async def prepare_evidence(system):
+    svc,u,_,kb,_=system
+    svc.upload(u,kb,'A.txt','A份额费率0.15%'.encode())
+    await Worker(svc.db,svc.s,svc.model).once()
+
+
+@pytest.mark.parametrize('failed,refine',[(False,False),(True,False),(False,True)])
+async def test_parallel_plan_verifier_and_failure(system,failed,refine):
+    await prepare_evidence(system)
+    model=PlannedModel(fail=failed,refine=refine)
+    events,_=await agent_case(system,model)
+    assert events[-1]['status']=='completed'
+    assert model.peak==2 and model.verifications==1
+    assert len([e for e in events if e['type']=='plan_updated'])==1
+    ends=[e for e in events if e['type']=='subagent_finished']
+    assert len(ends)==2 and sum(e['status']=='failed' for e in ends)==int(failed)
+    assert sum(e['type']=='tool_started' and not e.get('agentId') for e in events)==int(refine)
+    assert [e['sequence'] for e in events]==list(range(1,len(events)+1))
+    assert sum(e['type']=='tool_started' for e in events)==sum(e['type']=='tool_finished' for e in events)
+
+
+@pytest.mark.parametrize('mode,multi', [('agentic',False),('react',True),('rag',True)])
+async def test_agent_modes(system,mode,multi):
+    await prepare_evidence(system)
+    svc,*_=system; svc.s=replace(svc.s,agent_mode=mode,enable_multi_agent=multi)
+    model=PlannedModel()
+    events,_=await agent_case(system,model)
+    assert events[-1]['status']=='completed'
+    assert not any(e['type']=='subagent_started' for e in events)
+    assert model.plans==int(mode=='agentic')
+    if mode=='rag': assert sum(e['type']=='tool_finished' for e in events)==1
+
+
+async def test_bad_planner_falls_back(system):
+    await prepare_evidence(system)
+    events,_=await agent_case(system,PlannedModel(bad_plan=True))
+    assert events[-1]['status']=='completed'
+    assert not any(e['type']=='plan_updated' for e in events)
+
+
+@pytest.mark.parametrize('invalidate',['none','delete','scope','owner','move','session'])
+async def test_history_evidence_reuse_and_scope(system,invalidate):
+    await prepare_evidence(system)
+    svc,u,other,kb,kb2=system
+    first,session=await agent_case(system,FakeModel(),question='基金费率')
+    cid=next(e['citations'][0]['citationId'] for e in first if e['type']=='tool_finished')
+    doc=next(e['citations'][0]['documentId'] for e in first if e['type']=='tool_finished')
+    if invalidate=='delete': svc.delete(u,doc)
+    if invalidate=='move': svc.edit(u,doc,'A.txt',kb2,None)
+    if invalidate=='owner':
+        with svc.db.tx() as c: c.execute('UPDATE knowledge_bases SET owner_id=%s WHERE id=%s',(other,kb))
+    class Reuse(FakeModel):
+        async def stream(self,messages,tools):
+            yield {'choices':[{'delta':{'content':f'沿用[cite:{cid}]'},'finish_reason':'stop'}]}
+    events,_=await agent_case(system,Reuse(),question='继续解释',session=None if invalidate=='session' else session,ids=[kb2] if invalidate in ('scope','owner') else [kb])
+    assert events[-1]['errorCode']==(None if invalidate=='none' else 'INVALID_CITATION')
+    if invalidate=='none':
+        with svc.db.tx() as c: assert c.execute('SELECT count(*) AS n FROM citations WHERE id=%s',(cid,)).fetchone()['n']==2
+
+
+async def test_seed_manifest_idempotency_and_allowlist(system,tmp_path,monkeypatch):
+    import pkmia.seed_dataset as seed_module
+    svc,u,_,kb,_=system
+    with svc.db.tx() as c: username=c.execute('SELECT username FROM users WHERE id=%s',(u,)).fetchone()['username']
+    monkeypatch.setattr(seed_module,'MANIFEST',[('public.txt','dataset',('父目录','子目录'),{})])
+    (tmp_path/'public.txt').write_text('公开资料基金代码123456')
+    (tmp_path/'private.txt').write_text('not imported')
+    first=await seed_module.seed(svc,tmp_path,username)
+    second=await seed_module.seed(svc,tmp_path,username)
+    assert first['status']==second['status']=='passed'
+    assert first['knowledgeBases']==second['knowledgeBases']
+    assert first['documents'][0]['id']==second['documents'][0]['id']
+    assert second['documents'][0]['deduplicated']
+    assert len(svc.files(u,first['knowledgeBases']['dataset'])['files'])==1
+
+
+async def test_empty_dataset_document_is_rejected_without_vectors(system,tmp_path,monkeypatch):
+    import pkmia.seed_dataset as seed_module
+    svc,u,_,kb,_=system
+    with svc.db.tx() as c: username=c.execute('SELECT username FROM users WHERE id=%s',(u,)).fetchone()['username']
+    monkeypatch.setattr(seed_module,'MANIFEST',[('empty.docx','negative dataset',('空文档',),{})])
+    Document().save(tmp_path/'empty.docx')
+    report=await seed_module.seed(svc,tmp_path,username)
+    assert report['status']=='failed'
+    assert report['documents'][0]['status']=='failed'
+    assert report['documents'][0]['error_code']=='EMPTY_TEXT'
+    assert report['documents'][0]['blocks']==report['documents'][0]['chunks']==0
+    repeat=await seed_module.seed(svc,tmp_path,username)
+    assert repeat['documents'][0]['deduplicated']
+    assert repeat['documents'][0]['id']==report['documents'][0]['id']
+
+
+async def test_search_output_keeps_complete_bounded_evidence(system,monkeypatch):
+    svc,u,_,kb,_=system
+    async def large(*args):
+        return {'chunks':[{'text':'原文'*1200,'name':'基金资料','id':i} for i in range(10)],'scoreType':'rrf'}
+    monkeypatch.setattr(svc,'search',large)
+    result=await execute(svc,Scope(str(u),'',(kb,)),'search_chunks',{'query':'费率','knowledgeBaseIds':[kb],'topK':10})
+    assert 'error' not in result and result['truncated']
+    assert 1<=len(result['chunks'])<10
+    assert all(len(c['text'])==2400 for c in result['chunks'])
+    assert len(json.dumps(result,ensure_ascii=False))<=12000
+
+
+async def test_verifier_unavailable_refines_only_once(system):
+    await prepare_evidence(system)
+    class Unavailable(PlannedModel):
+        async def structured(self,purpose,instruction,data):
+            if purpose=='verifier':
+                self.verifications+=1
+                raise DomainError('STRUCTURED_MODEL_FAILED')
+            return await super().structured(purpose,instruction,data)
+    model=Unavailable()
+    events,_=await agent_case(system,model)
+    assert events[-1]['status']=='completed' and events[-1]['usage'] is None
+    assert model.verifications==1
+    assert sum(e['type']=='tool_started' and not e.get('agentId') for e in events)==1
+
+
+async def test_cancel_stops_parallel_researchers(system):
+    svc,u,_,kb,_=system
+    class Waiting(PlannedModel):
+        async def stream(self,messages,tools):
+            self.active+=1
+            try:
+                await asyncio.Event().wait()
+                yield {}
+            finally: self.active-=1
+    model=Waiting(); svc.model=model
+    session=uuid4()
+    with svc.db.tx() as c: c.execute('INSERT INTO sessions VALUES (%s,%s)',(session,u))
+    runtime=Runtime(svc); rid,scope,context=runtime.begin(u,session,[kb],'比较A和C')
+    stream=runtime.events(rid,scope,context); started=0
+    while started<2:
+        e=await anext(stream)
+        started+=e['type']=='subagent_started'
+    assert model.active==2
+    await stream.aclose()
+    assert model.active==0
+    with svc.db.tx() as c:
+        assert c.execute('SELECT error_code FROM agent_runs WHERE id=%s',(rid,)).fetchone()['error_code']=='CANCELLED'
+
+
+async def test_fast_path_validates_intermediate_streamed_citations(system):
+    await prepare_evidence(system)
+    class Intermediate(FakeModel):
+        async def stream(self,messages,tools):
+            if messages[-1]['role']!='tool':
+                yield {'choices':[{'delta':{'content':'待核对[cite:invented]'}}]}
+            async for chunk in super().stream(messages,tools): yield chunk
+    events,_=await agent_case(system,Intermediate(),question='核查费率')
+    assert events[-1]['errorCode']=='INVALID_CITATION'
+
+
+@pytest.mark.parametrize('model_name,disabled',[('glm-5.1',True),('other-compatible-model',False)])
+async def test_structured_calls_bound_output_without_glm_reasoning_exhaustion(model_name,disabled):
+    import httpx
+    from pkmia.model import Model
+    seen=[]
+    async def response(request):
+        body=json.loads(request.content); seen.append(body)
+        return httpx.Response(200,json={'choices':[{'finish_reason':'stop','message':{'content':'{"sufficient":true}'}}],'usage':{'total_tokens':7}})
+    s=replace(Settings.load(),chat_model=model_name,base_url='http://127.0.0.1')
+    model=Model(s,httpx.MockTransport(response))
+    try:
+        result,usage=await model.structured('verifier','return JSON',{})
+        assert result=={'sufficient':True} and usage['total_tokens']==7
+        assert seen[0]['max_tokens']==900
+        assert seen[0].get('thinking')==({'type':'disabled'} if disabled else None)
+    finally: await model.close()
+
+
+@pytest.mark.parametrize('sent,start,conflict',[('2026年4月22日','2026年5月1日',True),('二〇二六年四月二十二日','2026年5月1日',True),('2026年6月1日','2026年5月1日',False),('2026年4月22日','2026年4月22日',False)])
+def test_temporal_gate_uses_cited_explicit_dates(sent,start,conflict):
+    from pkmia.agent_plan import temporal_conflict,temporal_answer
+    refs={'report':{'documentId':'d1','blockId':'b1','name':'季报','text':'报告送出日期：'+sent+' 本报告财务资料未经审计。'},
+          'rule':{'documentId':'d2','blockId':'b2','name':'准则','text':'季度报告要求。本准则自'+start+'起施行。'}}
+    result=temporal_conflict('[cite:report][cite:rule]',refs)
+    assert bool(result)==conflict
+    assert temporal_conflict('[cite:report]',refs) is None
+    if result:
+        refs['other']={'documentId':'d3','blockId':'b3','name':'其他基金','text':'其他基金本报告未经审计'}
+        answer=temporal_answer(result,refs)
+        assert '其他基金' not in answer
+        assert '不能据此判定该历史报告合规' in answer
+        assert '未经审计' in answer and '[cite:rule]' in answer

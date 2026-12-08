@@ -19,7 +19,10 @@ class Settings:
     embedding_model: str
     headers: dict
     dimensions: int = 1024
-    output_tokens: int = 2048
+    output_tokens: int = 4096
+
+    agent_mode: str = "agentic"
+    enable_multi_agent: bool = True
 
     @classmethod
     def load(cls):
@@ -34,8 +37,13 @@ class Settings:
                 k.lower() in ('authorization', 'host', 'content-length', 'content-type') or '\n' in k + v or '\r' in k + v
                 for k, v in headers.items()):
             raise ValueError('Invalid PKMIA_MODEL_HEADERS_JSON')
+        mode = os.getenv('PKMIA_AGENT_MODE', 'agentic')
+        multi = os.getenv('PKMIA_ENABLE_MULTI_AGENT', 'true').lower()
+        if mode not in ('agentic', 'react', 'rag') or multi not in ('true', 'false'):
+            raise ValueError('Invalid agent mode configuration')
         return cls(os.getenv('PKMIA_DATABASE_URL', ''), os.getenv('PKMIA_ADMIN_DATABASE_URL', ''),
                    Path(os.getenv('PKMIA_STORAGE_DIR', str(ROOT / 'artifacts/files'))), base,
                    os.getenv('PKMIA_MODEL_API_KEY', ''), os.getenv('PKMIA_CHAT_MODEL', ''),
                    os.getenv('PKMIA_EMBEDDING_MODEL', ''), headers,
-                   int(os.getenv('PKMIA_EMBEDDING_DIMENSIONS', '1024')))
+                   int(os.getenv('PKMIA_EMBEDDING_DIMENSIONS', '1024')),
+                   agent_mode=mode, enable_multi_agent=multi == 'true')

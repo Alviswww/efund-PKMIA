@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
+import type { RunEvent } from "./core";
 import { Answer, AgentActivityPanel, type Message } from "./Answer";
 const message: Message = {
   id: "m",
@@ -97,7 +98,27 @@ describe("Agent activity", () => {
     expect(html).toContain("核查报告期");
     expect(html).toContain("思考过程");
     expect(html).toContain("资料核查");
-    expect(html).toContain("已结束");
+    expect(html).toContain("已完成");
     expect(html).not.toContain("<script>");
   });
+});
+
+
+it("shows live tool starts and converges researcher success and failure", () => {
+  const events: RunEvent[] = [
+    { type: "subagent_started", runId: "r", sequence: 1, agentId: "a", agentName: "A核查员" },
+    { type: "subagent_started", runId: "r", sequence: 2, agentId: "c", agentName: "C核查员" },
+    { type: "subagent_finished", runId: "r", sequence: 3, agentId: "c", status: "failed", error: { code: "TIMEOUT" } },
+    { type: "tool_started", runId: "r", sequence: 4, agentId: "a", tool: "search_chunks" },
+  ];
+  const render = (items: typeof events) => renderToStaticMarkup(<AgentActivityPanel message={{ ...message, status: "running", events: items }} />);
+  expect(render(events)).toContain("正在调用检索片段");
+  expect(render(events)).toContain("模型请求超时");
+  const html = render([...events,
+    { type: "tool_finished", runId: "r", sequence: 5, agentId: "a", tool: "search_chunks", status: "completed" },
+    { type: "subagent_finished", runId: "r", sequence: 6, agentId: "a", status: "completed" },
+  ]);
+  expect(html).toContain("已完成");
+  expect(html).not.toContain("正在调用检索片段");
+  expect(html).toContain("1 次工具调用");
 });

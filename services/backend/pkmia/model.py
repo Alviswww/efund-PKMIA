@@ -30,10 +30,18 @@ class Model:
         except (httpx.HTTPError, KeyError, ValueError, TypeError):
             raise DomainError('EMBEDDING_FAILED', 502) from None
 
+    def generation_options(self):
+        # These GLM versions support disabling thinking. Their reasoning tokens
+        # otherwise consume the bounded JSON/output budget before content appears.
+        # Do not send provider-specific fields to arbitrary compatible models.
+        if self.s.chat_model in ('glm-5.1', 'glm-5', 'glm-4.7', 'glm-4.6'):
+            return {'thinking': {'type': 'disabled'}}
+        return {}
+
     async def stream(self, messages, tools):
         try:
             async with self.client.stream('POST', self.s.base_url + '/chat/completions', json={
-                    'model': self.s.chat_model, 'messages': messages, 'tools': tools,
+                    'model': self.s.chat_model, **self.generation_options(), 'messages': messages, **({'tools': tools} if tools else {}),
                     'stream': True, 'stream_options': {'include_usage': True},
                     'max_tokens': self.s.output_tokens}) as response:
                 response.raise_for_status()
@@ -46,3 +54,17 @@ class Model:
             raise DomainError('MODEL_RATE_LIMIT' if e.response.status_code == 429 else 'MODEL_FAILED', 502) from None
         except (httpx.HTTPError, ValueError):
             raise DomainError('MODEL_FAILED', 502) from None
+
+    async def structured(self, purpose, instruction, data):
+        try:
+            response = await self.client.post(self.s.base_url + '/chat/completions', json={
+                'model': self.s.chat_model, **self.generation_options(), 'messages': [
+                    {'role': 'system', 'content': purpose + '\n' + instruction},
+                    {'role': 'user', 'content': json.dumps(data, ensure_ascii=False, default=str)}],
+                'response_format': {'type': 'json_object'}, 'max_tokens': 1200 if purpose == 'planner' else 900})
+            response.raise_for_status()
+            payload = response.json()
+            if payload['choices'][0]['finish_reason'] != 'stop': raise ValueError()
+            return json.loads(payload['choices'][0]['message']['content']), payload.get('usage')
+        except (httpx.HTTPError, KeyError, ValueError, TypeError):
+            raise DomainError('STRUCTURED_MODEL_FAILED', 502) from None

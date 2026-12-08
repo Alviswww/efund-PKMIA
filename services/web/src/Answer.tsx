@@ -46,11 +46,12 @@ export function AgentActivityPanel({ message }: { message: Message }) {
   const tools = events.filter((e) => e.type === "tool_finished");
   const turns = events.filter((e) => e.type === "turn_started");
   const last = events
-    .filter((e) => ["turn_started", "tool_finished", "text_delta"].includes(e.type))
+    .filter((e) => ["turn_started", "tool_started", "tool_finished", "text_delta"].includes(e.type))
     .at(-1);
   const turn = turns.at(-1)?.turn || 1;
   const stage = !events.length ? "正在连接执行服务…"
     : last?.type === "text_delta" ? "正在生成核对结论…"
+    : last?.type === "tool_started" ? `正在调用${toolName[last.tool!] || last.tool}…`
     : last?.type === "tool_finished" ? "正在核对工具结果…"
     : `正在第 ${turn} 轮推理…`;
   const [expanded, setExpanded] = useState(active);
@@ -68,7 +69,8 @@ export function AgentActivityPanel({ message }: { message: Message }) {
   const StatusIcon = active ? LoaderCircle
     : cancelled ? CircleStop : failed ? CircleAlert : Check;
   const steps = events.filter(
-    (e) => e.type === "turn_started" || e.type === "tool_finished",
+    (e) => e.type === "turn_started" || e.type === "tool_finished" ||
+      (e.type === "tool_started" && !events.some((end) => end.type === "tool_finished" && end.tool === e.tool && end.agentId === e.agentId && end.sequence > e.sequence)),
   );
   // Reserved extension slots: rendered only when the backend actually emits them.
   const plan = events.filter((e) => e.type === "plan_updated").at(-1);
@@ -111,7 +113,7 @@ export function AgentActivityPanel({ message }: { message: Message }) {
               const Icon = e.type === "turn_started" ? LoaderCircle
                 : e.tool === "search_chunks" ? Search
                 : e.tool === "list_files" ? FolderOpen : FileText;
-              const pending = active && e === last && e.type === "turn_started";
+              const pending = active && (e.type === "tool_started" || (e === last && e.type === "turn_started"));
               return (
                 <li key={e.sequence}>
                   <span className="activity-node">
@@ -125,8 +127,8 @@ export function AgentActivityPanel({ message }: { message: Message }) {
                   ) : (
                     <>
                       <strong>{toolName[e.tool!] || e.tool}</strong>
-                      <span className={"badge " + (e.status === "completed" ? "ready" : "failed")}>
-                        {e.status === "completed" ? "成功" : "失败"}
+                      <span className={"badge " + (pending ? "processing" : e.status === "completed" ? "ready" : "failed")}>
+                        {pending ? "进行中" : e.status === "completed" ? "成功" : "失败"}
                       </span>
                       <p>
                         {e.querySummary || "读取授权范围内资料"} · {e.citations?.length || 0} 条证据
@@ -150,13 +152,16 @@ export function AgentActivityPanel({ message }: { message: Message }) {
               </li>
             )}
           </ol>
-          {agents.map((e) => (
-            <div className="activity-subagent" key={e.sequence}>
-              {e.agentName || "子任务"} · {events.some(
-                (end) => end.type === "subagent_finished" && end.agentId === e.agentId,
-              ) ? "已结束" : "进行中"}
-            </div>
-          ))}
+          {agents.map((e) => {
+            const end = events.find((item) => item.type === "subagent_finished" && item.agentId === e.agentId);
+            const agentTools = tools.filter((item) => item.agentId === e.agentId);
+            return <details className="activity-subagent" key={e.sequence}>
+              <summary>{e.agentName || "子任务"} · {end ? end.status === "failed" ? "失败" : "已完成" : active ? "进行中" : "已中断"} · {end?.citations?.length || 0} 条证据</summary>
+              <p>{agentTools.length} 次工具调用</p>
+              {agentTools.map((item) => <p key={item.sequence}>{toolName[item.tool!] || item.tool} · {item.status === "completed" ? "成功" : "失败"}</p>)}
+              {end?.error && <p className="error">{errorText(new Error(end.error.code))}</p>}
+            </details>;
+          })}
         </div>
       )}
     </section>

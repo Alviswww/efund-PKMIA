@@ -1,10 +1,10 @@
-# D1-B 后端设计与运行
+# 后端设计与运行（D1-B / 模块 A）
 
 范围：PostgreSQL + pgvector 迁移、PG 入库队列、PDF/DOCX/TXT 库解析、混合检索、FastAPI 显式工具循环与三个真实只读工具。前端实现及验证边界见 [前端规划与实现](frontend-plan.md) 和 [前端验证](verification/d1-frontend.md)。独立 MCP、20 条金融质量评测、完整交付材料属于后续模块。
 
 ## 本地运行
 
-前提：Docker/Compose、Python 3.12+、uv，已有可访问的 OpenAI 兼容模型与 Embedding 配置。保留已有 `.env`，按根目录 `.env.example` 补齐数据库密码、两个连接串、1024 维 Embedding 及演示账号密码。初始化管理员与应用角色必须使用不同密码。Python 运行时默认单次输出 2048 tokens；TS 基线的 512 配置不控制 Python 运行时。
+前提：Docker/Compose、Python 3.12+、uv，已有可访问的 OpenAI 兼容模型与 Embedding 配置。保留已有 `.env`，按根目录 `.env.example` 补齐数据库密码、两个连接串、1024 维 Embedding 及演示账号密码。初始化管理员与应用角色必须使用不同密码。Python 运行时默认单次输出上限 4096 tokens；TS 基线的 512 配置不控制 Python 运行时。
 
 ```sh
 uv sync --project services/backend --frozen
@@ -75,13 +75,41 @@ Worker 用 `FOR UPDATE SKIP LOCKED` 领取，租约 180 秒，每批 Embedding �
 
 模型工具为 `search_chunks(query, knowledgeBaseIds, topK)`、`list_files(knowledgeBaseId)`、`read_document(documentId, startBlock, maxBlocks)`，禁止额外参数。身份来自认证会话构造的 Scope，模型不能提供 user_id。未知资源与无权访问统一 `NOT_FOUND`，工具错误结构为 `{"error":{"code":"..."}}`。读取有字符上限，文件列表追加 metadata、size_bytes、media_type，超过 100 条及工具输出超限明确报错；大规模列表分页留待后续扩展。
 
-Python 显式循环默认 6 轮、10 次工具尝试、串行工具、120 秒、每轮输出 2048 tokens；未知或非法工具也计数。上下文按字符保守限制（历史最多 12 条且 16000 字符，循环上下文最多 64000 字符），尚非精确 tokenizer 预算。流式使用 Chat Completions SSE，所有 HTTP 请求无自动重试。截断／断流、预算耗尽或无效引用标为失败，已收到内容为部分答案。客户端断开通过任务取消传播；崩溃遗留 run 在下次请求中经过 150 秒恢复窗口后标为 INTERRUPTED。
+Python 主循环最多 6 轮；单 Agent 最多 10 次工具尝试，多 Agent 运行共享最多 16 次，总超时 150 秒，每次生成输出上限 4096 tokens；未知或非法工具也计数。上下文按字符保守限制（历史最多 12 条且 16000 字符，循环上下文最多 64000 字符），尚非精确 tokenizer 预算。流式使用 Chat Completions SSE，所有 HTTP 请求无自动重试。截断／断流、预算耗尽或无效引用标为失败，已收到内容为部分答案。客户端断开通过任务取消传播；崩溃遗留 run 在下次请求中经过 180 秒恢复窗口后标为 INTERRUPTED。
 
-工具返回的证据才可获得 citationId；答案采用 `[cite:UUID]`。重复块复用 ID；编造的引用使 run 失败。迁移 `002_run_message.sql` 为 agent_runs 增加唯一 message_id 外键，运行结束时与助手消息同事务写入；历史运行按会话内发起顺序匹配用户消息及其紧随的助手消息，崩溃后未生成助手消息的运行保持 null。迁移保留 001 校验和，并可重复执行。
+当轮工具证据和重新鉴权的会话历史证据可获得 citationId；答案采用 `[cite:UUID]`。重复块复用 ID；编造、越界或失效的引用使 run 失败。迁移 `003_citation_messages.sql` 将引用主键改为 `(id, message_id)`，允许同一个有效引用分别关联多条回答，不改写历史审计记录。迁移 `002_run_message.sql` 为 agent_runs 增加唯一 message_id 外键，运行结束时与助手消息同事务写入；历史运行按会话内发起顺序匹配用户消息及其紧随的助手消息，崩溃后未生成助手消息的运行保持 null。迁移保留 001 校验和，并可重复执行。
 
 历史回答及当时名称位置保留；删除后正文不可读，来源不可用，重新上传不接续旧引用。对历史回答中已经出现的摘录不做追溯擦除。
 
-事件沿用 run_started、turn_started、text_delta、tool_finished、run_finished，带 runId 和递增 sequence。tool_finished 展示查询摘要和引用元数据，仅允许会话所有者读取；不输出密钥、请求头、内部推理、完整工具结果或上游异常。用量缺失时为 null，费用未核验始终 null。事件表包含回答文本，因此与会话同属私有数据。
+事件包括 run_started、turn_started、text_delta、tool_finished、run_finished，以及 plan_updated、tool_started、thinking_delta、subagent_started、subagent_finished，均带 runId 和持久化的递增 sequence。tool_started/finished 用 agentId 关联子代理，subagent_finished 提供 status、error、citations。thinking_delta 只提供明确的应用阶段说明，不输出模型的内部推理。tool_finished 展示查询摘要和引用元数据，仅允许会话所有者读取；不输出密钥、请求头、内部推理、完整工具结果或上游异常。用量缺失时为 null，费用未核验始终 null。事件表包含回答文本，因此与会话同属私有数据。
+
+## 模块 A：Agentic RAG 与按需并行核对
+
+`PKMIA_AGENT_MODE=agentic`（默认）启用规则路由、显式 Plan 和 Verifier；`react` 保留单 Agent 工具循环；`rag` 仅固定调用一次 search_chunks 后生成回答，禁止追加工具。`PKMIA_ENABLE_MULTI_AGENT=true`（默认）仅允许有效规划中 2～3 个独立任务并行，设为 false 时按计划单 Agent 执行。配置在启动时校验，修改后重启 API 生效。
+
+简单单实体事实题直接检索。对比、A/C、多个基金代码或跨库问题触发一次 JSON 规划（20 秒，1200 输出 tokens）；失败降级为 ReAct 并发出阶段提示。`agent_plan.py` 校验规划与核验结构。研究子代理通过 asyncio.gather 在独立上下文内运行，每个最多 3 次只读工具调用、55 秒；共享 Scope、总工具预算和受 asyncio.Lock 保护的证据池。某子代理失败会保留其他结果，并将失败维度交给主控明确说明；取消运行会等待所有子任务取消完成。
+
+当前 GLM-5.1 / GLM-5 / GLM-4.7 / GLM-4.6 请求显式关闭内部思考，防止推理 token 占满 JSON/正文预算；不向其他兼容模型发送该供应商参数。[官方参数依据](https://docs.z.ai/guides/capabilities/thinking)，本模块另以真实服务和 MockTransport 验证。
+
+复杂路径先收集草稿，再核对原文引用、实体/份额、报告期、费率单位及投资者/渠道/持有期条件；Verifier 最多 20 秒、900 输出 tokens。发现缺口或核验不可用时，只允许一次定向 search_chunks，再生成最终回答且不再开放工具。预算耗尽时附上核验限制。对于所引文档原文明示的报告送出日及准则施行日，另外执行确定性时效门禁（支持中文日期）；若准则晚于报告送出，限制为带引用的原文对照并明确暂不能判定历史合规，不根据报告期或文件名推测日期。简单路径直接流式输出；复杂路径的草稿不向客户端输出，核验/补检完成后按接收片段发射最终正文。模型判断仍有误判可能，不能把该门禁当作金融事实正确率保证或取代模块 C 的质量评测。
+
+历史证据只从当前用户、当前会话的已完成助手消息装载，并联表检查当前知识库范围、活跃文档版本和原文块。最多装载 40 个引用，历史证据序列化超过 24000 字符时缩到 8 个；未装载的旧引用不可直接沿用。只把最终正文实际使用的引用关联到新消息。核验只接收草稿引用的原文，另有 48000 字符上限；主循环上下文仍限制 64000 字符。
+
+search_chunks 超过输出预算时按排名减少返回片段数量，保留每个原文块完整，并返回 `truncated=true` 与补读提示；不裁断表格后把残片当完整证据。零命中/错误引导放宽查询、减少 topK 或 list_files/read_document；这些提示不会放宽工具预算或权限。
+
+### 公开资料幂等导入
+
+```sh
+cd services/backend
+.venv/bin/python -m pkmia.seed_dataset --dir /path/to/public/efund-data --username demo
+.venv/bin/python -m pkmia.verify_agentic
+# 只复测对比，避免重复消耗已通过案例的模型调用
+.venv/bin/python -m pkmia.verify_agentic --case comparison --output /path/to/report.json
+```
+
+`seed_dataset.py` 仅接受显式白名单中的 12 个文件名，导入前检查全部存在，不扫描或导入 API 说明。使用已有账号，不创建/修改密码；通过 Service 和真实 Worker 建三库及多层目录、上传、解析和 Embedding。重复执行复用库、目录与同哈希文档；并发导入创建阶段用 PG 事务咨询锁串行。失败文档不会被自动重试或伪造为 ready，需走既有重试流程；等待终态上限 600 秒，输出每份 status、块数、向量片段数及 error_code，存在失败或超时则非零退出。
+
+本次数据集中 `广发基金产品.docx` 经用户确认是故意留白的负例，预期为 failed / EMPTY_TEXT / 0 块 / 0 向量，其余 11 份应 ready。因此完整样本集的导入命令预期退出 1；验收需核对该唯一预期失败，不能把任意失败都当作通过。真实结果和首次失败/修复记录见 [模块 A 验证](verification/d2-agentic-rag.md)。
 
 ## 验证
 

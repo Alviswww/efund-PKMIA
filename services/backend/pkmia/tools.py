@@ -55,6 +55,11 @@ async def execute(service,scope,name,args):
             result=service.read(scope.user,a.documentId,a.startBlock,a.maxBlocks,scope.knowledge_bases)
         # Convert PG UUID/Decimal values to a stable JSON contract.
         result=json.loads(json.dumps(result,default=str,ensure_ascii=False))
+        if name=='search_chunks':
+            while len(json.dumps(result,ensure_ascii=False))>11500 and len(result['chunks'])>1:
+                result['chunks'].pop()
+                result['truncated']=True
+                result['hint']='结果已按输出预算保留完整片段，可缩小topK或read_document翻块补读。'
         if len(json.dumps(result,ensure_ascii=False))>12000: raise DomainError('OUTPUT_LIMIT')
         return result
     except (ValidationError,ValueError,TypeError): return {'error':{'code':'INVALID_ARGUMENTS'}}
