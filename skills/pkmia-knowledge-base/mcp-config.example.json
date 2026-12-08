@@ -1,0 +1,20 @@
+{
+  "mcpServers": {
+    "pkmia": {
+      "command": "uv",
+      "args": ["--directory", "/ABSOLUTE/PATH/PKMIA/services/backend", "run", "--frozen", "python", "-m", "pkmia.mcp_server"],
+      "env": {
+        "PKMIA_MCP_TOKEN": "REPLACE_LOCALLY_WITH_BEARER_TOKEN",
+        "PKMIA_MCP_KB_IDS": "REPLACE_WITH_OWN_KB_UUID"
+      }
+    },
+    "aktools": {
+      "command": "uvx",
+      "args": ["--from", "aktools", "aktools-mcp"]
+    },
+    "time": {
+      "command": "uvx",
+      "args": ["mcp-server-time", "--local-timezone=Asia/Shanghai"]
+    }
+  }
+}

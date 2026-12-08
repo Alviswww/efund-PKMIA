@@ -1,6 +1,6 @@
-# 后端设计与运行（D1-B / 模块 A）
+# 后端设计与运行（D1-B / 模块 A / 模块 B）
 
-范围：PostgreSQL + pgvector 迁移、PG 入库队列、PDF/DOCX/TXT 库解析、混合检索、FastAPI 显式工具循环与三个真实只读工具。前端实现及验证边界见 [前端规划与实现](frontend-plan.md) 和 [前端验证](verification/d1-frontend.md)。独立 MCP、20 条金融质量评测、完整交付材料属于后续模块。
+范围：PostgreSQL + pgvector 迁移、PG 入库队列、PDF/DOCX/TXT 库解析、混合检索、FastAPI 显式工具循环与三个真实只读工具。前端实现及验证边界见 [前端规划与实现](frontend-plan.md) 和 [前端验证](verification/d1-frontend.md)。模块 B 提供独立只读 MCP 与组合 Skill，见 [MCP 运行与边界](mcp-skill.md)；20 条金融质量评测、完整交付材料仍属后续模块。
 
 ## 本地运行
 

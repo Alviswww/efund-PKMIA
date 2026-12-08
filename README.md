@@ -2,7 +2,7 @@
 
 个人知识管理智能助手。项目将知识库管理、文档解析和检索封装为 Agent 可自主调用的工具，提供多轮对话、流式回答、可追溯引用及可查看的调用过程。
 
-当前推进 D1-B：新增 FastAPI Python 显式工具循环、PostgreSQL + pgvector、PG 入库队列及三个真实工具；实现和验证状态见后端文档与验证记录。D1-A TypeScript 模块保留为协议对照基线。React 前端代码与核心单测已落地，真实 HTTP 代理联调通过；完整浏览器清单仍待补验，独立 MCP 和完整 Demo 尚未完成。
+当前已实现 FastAPI Python 显式工具循环、PostgreSQL + pgvector、PG 入库队列、Agentic RAG 与 React 前端。D1-A TypeScript 模块保留为协议对照基线。模块 B 的本地只读 stdio MCP 与组合 Skill 已通过独立客户端、动态权限边界及真实 Embedding 验证，见 [MCP 与 Skill](docs/mcp-skill.md) 和 [验证记录](docs/verification/d2-mcp-skill.md)。完整 Demo、金融质量评测及完整交付仍待完成。
 
 ## 项目入口
 
