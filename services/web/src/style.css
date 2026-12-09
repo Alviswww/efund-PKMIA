@@ -225,11 +225,87 @@ aside {
   overflow-wrap: anywhere;
   padding: 11px;
 }
-.session-list > button {
+.session-select {
+  min-width: 0;
+  flex: 1;
+  text-align: left;
+  justify-content: flex-start;
+  overflow: hidden;
+}
+.session-select > svg {
+  flex-shrink: 0;
+}
+.chat-sidebar {
+  min-height: 0;
+  overflow: hidden;
+}
+.sidebar-section {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 0 0 auto;
+}
+.history-section.expanded {
+  flex: 1 1 auto;
+}
+.chat-sidebar .side-heading {
+  flex-shrink: 0;
+  padding: 0;
+  gap: 2px;
+}
+.section-toggle {
+  min-width: 0;
+  gap: 3px;
+  text-align: left;
+  flex-wrap: wrap;
+}
+.section-toggle svg {
+  flex-shrink: 0;
+}
+.session-list, .scope-list {
+  min-height: 0;
+  overflow-y: auto;
+  margin-bottom: 12px;
+}
+.scope-section.expanded {
+  max-height: 40%;
+}
+.scope-section.fill.expanded {
+  flex: 1 1 auto;
+  max-height: none;
+}
+.session-item {
+  display: flex;
+  align-items: center;
+  border-radius: 8px;
+  margin-bottom: 4px;
   min-width: 0;
 }
-.session-list > button > svg {
+.session-item.selected {
+  background: #e0eaff;
+  color: #1d4ed8;
+}
+.session-item button {
+  border: 0;
+  background: transparent;
+  color: inherit;
+}
+.session-delete {
   flex-shrink: 0;
+  padding: 6px;
+  opacity: .45;
+}
+.session-item:hover .session-delete,
+.session-item:focus-within .session-delete,
+.session-item.selected .session-delete {
+  opacity: 1;
+}
+.session-delete:hover, .session-delete:focus-visible {
+  color: #b91c1c;
+}
+.chat-sidebar .side-footer {
+  flex-shrink: 0;
+  padding: 12px 4px 0;
 }
 .session-title {
   display: block;

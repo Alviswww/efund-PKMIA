@@ -70,6 +70,7 @@ Worker 用 `FOR UPDATE SKIP LOCKED` 领取，租约 180 秒，每批 Embedding �
 | GET /documents/{id}/blocks | startBlock 从 0 开始，maxBlocks 1～20；返回 nextBlock |
 | GET /search | query、重复 knowledgeBaseIds 参数、topK 1～10 |
 | GET/POST /sessions | 当前用户会话列表／创建；列表含首条问题摘要 title、最近运行时间 updated_at 和 knowledge_base_ids，最近活动优先，空会话排后 |
+| DELETE /sessions/{id} | 删除本人会话及消息、运行、事件、引用快照；保留审计与知识库原文；活动运行返回 409 SESSION_BUSY，超 180 秒的 running 沿用中断恢复口径；不存在或越权返回 404，成功返回 id/status=deleted |
 | GET /sessions/{id}/runs | 当前用户会话运行，按 started_at、id 排序；含 id、state、error_code、started_at、finished_at、knowledge_base_ids、message_id |
 | GET /sessions/{id}/messages | 当前用户会话消息 |
 | POST /sessions/{id}/runs | question、knowledgeBaseIds、可选 thinkingEnabled（严格布尔，默认 false）；SSE 流，同会话并发 409 |

@@ -284,3 +284,42 @@
 
 
 实施结果（2026-12-08）：上述四项已落地，`Answer.test.tsx` 同步更新，14 项前端测试与生产构建通过，浏览器截图及边界见 [前端验证记录](verification/d1-frontend.md#第-73-节体验优化复测2026-12-08)。现有 SSE 只有工具完成事件，没有工具开始事件，因此显示“正在核对工具结果…”；不推测工具正在执行。实时耗时由前端计量，历史耗时取已有运行时间戳，缺失时显示“耗时未记录”。扩展插槽暂未定义后端协议，仅接收实际提供的可选字段。
+
+### 7.4 智能问答侧边栏折叠布局与删除会话（2026-12-09，已实现并验证）
+
+实施及验证结果见[前端验证记录](verification/d1-frontend.md#第-74-节侧栏折叠与删除会话2026-12-09)。以下保留本次实施规格。
+
+目标：解决智能问答侧边栏“历史会话增多后将下方问答知识库范围挤出屏外”的布局痛点，并补齐“删除历史会话”能力；不改数据库迁移表结构，不引入新第三方依赖，不破坏既有 77 项后端与 18 项前端测试。
+
+#### 1. 最小后端端点：`DELETE /sessions/{ident}`
+- **位置**：`services/backend/pkmia/api.py`（复用现有 `User` 鉴权与 `Service.audit`）。
+- **权限与并发保护**：
+  1. 事务内 `SELECT id FROM sessions WHERE id=%s AND owner_id=%s FOR UPDATE`；不存在或属他人返回 `404 NOT_FOUND`。
+  2. 沿用 `Runtime.begin` 的僵尸 run 清理口径（超 180 秒的 `running` 标为 `failed / INTERRUPTED`），随后若仍存在活动 `state='running'` 的 run，拒绝删除并返回 `409 SESSION_BUSY`。
+- **零迁移外键安全删除顺序（同一事务内）**：
+  1. `DELETE FROM run_events WHERE run_id IN (SELECT id FROM agent_runs WHERE session_id=%s)`
+  2. `DELETE FROM agent_runs WHERE session_id=%s`（先于 `messages`，因 `agent_runs.message_id` 引用 `messages`）
+  3. `DELETE FROM citations WHERE message_id IN (SELECT id FROM messages WHERE session_id=%s)`
+  4. `DELETE FROM messages WHERE session_id=%s`
+  5. `DELETE FROM sessions WHERE id=%s`
+  6. `service.audit(c, u, 'delete_session', ident)`（仅写动作与会话 ID，不记正文；`audit_events` 无外键指向 `sessions`，历史审计保留）。
+- **响应**：`200 {"id": "<uuid>", "status": "deleted"}`；已删会话再次 `DELETE` 返回 `404 NOT_FOUND`。同步在 `docs/backend.md` API 表补记该端点。
+
+#### 2. 前端侧边栏可折叠独立滚动布局（`services/web/src/main.tsx`、`style.css`）
+- 仅优化 `view === "chat"` 下的 `<aside>` 竖向空间分配（保持 `files` 视图与窄屏 `<=960px` 兼容）：
+  - `<aside>` 保持 `display: flex; flex-direction: column; min-height: 0; overflow: hidden`（桌面端固定在视口内），将侧边栏分为三段：
+    1. **上部：历史会话区**（`flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column`；折叠时收缩为 `flex: 0 0 auto`）：标题栏左侧提供折叠/展开切换按钮（`ChevronRight` 旋转图标 + `aria-expanded`，默认展开，显示会话数），右侧保留“新建会话”按钮（`+`）；展开时仅 `.session-list` 内部 `overflow-y: auto` 独立滚动，绝不把下方知识库范围顶出屏幕。
+    2. **中部：问答知识库范围区**（`flex: 0 0 auto; display: flex; flex-direction: column; max-height: 40%`；当历史会话折叠时可放宽至 `flex: 1 1 auto; max-height: none`）：标题栏同样提供折叠/展开按钮（默认展开，显示 `scope.length/20`），内部库勾选列表独立 `overflow-y: auto`，确保多会话场景下知识库范围始终常驻可见、一键勾选。
+    3. **底部：`.side-footer`** 保持固定贴底。
+
+#### 3. 前端删除会话交互（`main.tsx`、`ChatControls.tsx`、`core.ts`、`style.css`）
+- **会话列表项**：每条会话改用容器行 `.session-item`（左侧 `<button>` 负责选中与单行省略标题 + `title` 悬停完整标题；右侧轻量化 `Trash2` 删除按钮，`aria-label="删除会话 <title>"`，`busy` 时禁用，常规低对比度、悬停／聚焦／选中态清晰可见，避免窄侧栏挤压标题）。
+- **二次确认弹窗**：复用现有 `<Modal>`，新增 `ModalState` 分支 `{ kind: "delete-session"; session: Session }`，文案明确提示将删除该会话的对话记录与引用快照且不影响知识库原文档。
+- **状态收敛**：
+  - 删除成功：从 `sessions` 中移除；若删除的是当前选中会话，递增 `epoch.current`、重置 `session("")`、`messages([])`、`reading(null)`、`loading(false)` 回到新建会话态；若删的是非当前会话，当前聊天视图不受影响。
+  - 冲突／异常：调用 `api.del('/sessions/' + id)`，捕获 `SESSION_BUSY` 等错误并通过现有 `toast` 显示友好中文提示（核对 `core.ts` `errorText` 映射）。
+
+#### 4. 验证门禁（Sol 完成后自验）
+- **后端 PG 测试**（`services/backend/tests/test_backend.py`）：覆盖本人删除会话（级联清理 messages/runs/events/citations 且保留 `audit_events` 与文档原件）、他人越权删除返回 `404`、运行中会话删除返回 `409 SESSION_BUSY`、重复删除返回 `404`。
+- **前端 Vitest**（`services/web/src/ChatControls.test.tsx` 或独立侧栏组件测试）：覆盖历史会话区／知识库范围区折叠展开 `aria-expanded` 状态切换、删除按钮触发确认回调与 `busy` 禁用态。
+- **回归命令**：`PKMIA_TEST_DB=1 services/backend/.venv/bin/python -m pytest services/backend/tests -q --tb=short`、`npm run test:web`、`npm run build:web`、`git diff --check`。完成后按规则提交并推送。

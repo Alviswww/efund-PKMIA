@@ -22,7 +22,7 @@ import {
 } from "lucide-react";
 import { Answer, locator, type Message } from "./Answer";
 import { Api } from "./api";
-import { ThinkingToggle, SessionTitle } from "./ChatControls";
+import { ThinkingToggle, SessionTitle, SidebarSection, SessionItem } from "./ChatControls";
 import {
   folderTree,
   folderPath,
@@ -267,6 +267,8 @@ function App() {
     [filter, setFilter] = useState("");
   const [sessions, setSessions] = useState<Session[]>([]),
     [session, setSession] = useState(""),
+    [historyExpanded, setHistoryExpanded] = useState(true),
+    [scopeExpanded, setScopeExpanded] = useState(true),
     [scope, setScope] = useState<string[]>([]),
     [messages, setMessages] = useState<Message[]>([]),
     [question, setQuestion] = useState(""),
@@ -283,7 +285,8 @@ function App() {
     | { kind: "folder"; node?: Folder; parent?: string }
     | { kind: "doc"; doc: Doc }
     | { kind: "upload" }
-    | { kind: "delete"; doc: Doc };
+    | { kind: "delete"; doc: Doc }
+    | { kind: "delete-session"; session: Session };
   const [modal, setModal] = useState<ModalState | null>(null),
     [formError, setFormError] = useState(""),
     [saving, setSaving] = useState(false),
@@ -625,6 +628,21 @@ function App() {
         await api.send(`/documents/${modal.doc.id}`, undefined, "DELETE");
         await loadFiles();
       }
+      if (modal.kind === "delete-session") {
+        const generation = epoch.current;
+        await api.send(`/sessions/${modal.session.id}`, undefined, "DELETE");
+        if (generation !== epoch.current) return;
+        setSessions((old) => old.filter((s) => s.id !== modal.session.id));
+        if (session === modal.session.id) {
+          epoch.current++;
+          readingRequest.current++;
+          setSession("");
+          setMessages([]);
+          setReading(null);
+          setReadingBusy(false);
+          setLoading(false);
+        }
+      }
       if (modal.kind === "upload") {
         if (!uploadFile) throw new Error("FILE_SIZE");
         validateFile(uploadFile);
@@ -665,6 +683,7 @@ function App() {
       setModal(null);
     } catch (e) {
       setFormError(errorText(e));
+      if (modal.kind === "delete-session") setNotice(errorText(e));
     } finally {
       setSaving(false);
     }
@@ -790,26 +809,15 @@ function App() {
         </div>
       )}
       <div className="workspace">
-        <aside>
-          <div className="side-heading">
-            <span>{view === "files" ? "我的知识库" : "历史会话"}</span>
-            <button
-              aria-label={view === "files" ? "新建知识库" : "新建会话"}
-              disabled={busy}
-              onClick={() =>
-                view === "files"
-                  ? openModal({ kind: "kb" })
-                  : (epoch.current++,
-                    setSession(""),
-                    setMessages([]),
-                    setLoading(false))
-              }
-            >
-              <Plus size={18} />
-            </button>
-          </div>
+        <aside className={view === "chat" ? "chat-sidebar" : undefined}>
           {view === "files" ? (
             <>
+              <div className="side-heading">
+                <span>我的知识库</span>
+                <button aria-label="新建知识库" disabled={busy} onClick={() => openModal({ kind: "kb" })}>
+                  <Plus size={18} />
+                </button>
+              </div>
               <div className="side-list">
                 {kbs.map((k) => (
                   <button
@@ -854,44 +862,50 @@ function App() {
             </>
           ) : (
             <>
-              <div className="side-list session-list">
-                {sessions.map((s) => (
-                  <button
-                    key={s.id}
-                    disabled={busy}
-                    className={session === s.id ? "selected" : ""}
-                    onClick={() => void selectSession(s.id)}
-                  >
-                    <MessageSquare size={16} />
-                    <SessionTitle title={s.title} />
-                  </button>
-                ))}
-                {!sessions.length && (
-                  <p className="muted">首条提问后自动保存会话</p>
-                )}
-              </div>
-              <div className="side-heading">
-                问答知识库范围 <small>{scope.length}/20</small>
-              </div>
-              {kbs.map((k) => (
-                <label className="scope" key={k.id}>
-                  <input
-                    type="checkbox"
-                    checked={scope.includes(k.id)}
-                    disabled={
-                      busy || (!scope.includes(k.id) && scope.length >= 20)
-                    }
-                    onChange={(e) =>
-                      setScope((old) =>
-                        e.target.checked
-                          ? [...old, k.id]
-                          : old.filter((i) => i !== k.id),
-                      )
-                    }
-                  />
-                  {k.name}
-                </label>
-              ))}
+              <SidebarSection
+                className="history-section"
+                title="历史会话"
+                count={sessions.length}
+                expanded={historyExpanded}
+                onToggle={() => setHistoryExpanded(!historyExpanded)}
+                actions={<button aria-label="新建会话" disabled={busy || saving} onClick={() => {
+                  epoch.current++;
+                  readingRequest.current++;
+                  setSession("");
+                  setMessages([]);
+                  setReading(null);
+                  setReadingBusy(false);
+                  setLoading(false);
+                }}><Plus size={18} /></button>}
+              >
+                <div className="side-list session-list">
+                  {sessions.map((s) => (
+                    <SessionItem key={s.id} title={s.title} selected={session === s.id}
+                      busy={busy || saving} onSelect={() => void selectSession(s.id)}
+                      onDelete={() => openModal({ kind: "delete-session", session: s })} />
+                  ))}
+                  {!sessions.length && <p className="muted">首条提问后自动保存会话</p>}
+                </div>
+              </SidebarSection>
+              <SidebarSection
+                className={"scope-section" + (!historyExpanded ? " fill" : "")}
+                title="问答知识库范围"
+                count={`${scope.length}/20`}
+                expanded={scopeExpanded}
+                onToggle={() => setScopeExpanded(!scopeExpanded)}
+              >
+                <div className="scope-list">
+                  {kbs.map((k) => (
+                    <label className="scope" key={k.id}>
+                      <input type="checkbox" checked={scope.includes(k.id)}
+                        disabled={busy || (!scope.includes(k.id) && scope.length >= 20)}
+                        onChange={(e) => setScope((old) => e.target.checked
+                          ? [...old, k.id] : old.filter((i) => i !== k.id))} />
+                      {k.name}
+                    </label>
+                  ))}
+                </div>
+              </SidebarSection>
             </>
           )}
           <div className="side-footer">
@@ -1279,6 +1293,7 @@ function App() {
               doc: "重命名 / 移动文件",
               upload: "上传资料",
               delete: "删除文件",
+              "delete-session": "删除会话",
             }[modal.kind]
           }
           close={() => {
@@ -1286,7 +1301,9 @@ function App() {
           }}
         >
           <form onSubmit={save}>
-            {modal.kind === "delete" ? (
+            {modal.kind === "delete-session" ? (
+              <p>确认删除“{modal.session.title}”？将永久删除该会话的对话记录与引用快照，不影响知识库原文档。</p>
+            ) : modal.kind === "delete" ? (
               <p>
                 确认删除“{modal.doc.name}
                 ”？删除后不再参与检索，历史引用保留墓碑。
@@ -1397,12 +1414,12 @@ function App() {
               <button
                 disabled={saving}
                 className={
-                  modal.kind === "delete" ? "danger primary" : "primary"
+                  ["delete", "delete-session"].includes(modal.kind) ? "danger primary" : "primary"
                 }
               >
                 {saving
                   ? "处理中…"
-                  : modal.kind === "delete"
+                  : ["delete", "delete-session"].includes(modal.kind)
                     ? "确认删除"
                     : "保存"}
               </button>

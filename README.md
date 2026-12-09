@@ -60,7 +60,7 @@ cd services/backend
 .venv/bin/python -m pkmia.migrate
 cd ../..
 npm run dev:web     # http://127.0.0.1:5173；/api 代理到 127.0.0.1:8000
-npm run test:web    # 18 项前端单测
+npm run test:web    # 22 项前端单测
 npm run build:web  # TypeScript 类型检查与生产静态构建
 ```
 

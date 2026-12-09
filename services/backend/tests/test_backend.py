@@ -738,3 +738,66 @@ async def test_researcher_tool_limit_synthesizes_and_plan_repairs_citation_and_d
     assert len(subs)==2 and all(e['status']=='completed' for e in subs)
     assert any(turn==2 and not has_tools for _,turn,has_tools in seen_tools)
     assert len(repair_prompts)==1 and 'wrong-block-id' in repair_prompts[0] and '实际晚于' in repair_prompts[0]
+
+
+def test_http_delete_session_cleans_history_and_preserves_sources(system):
+    svc,u,other,kb,_=system
+    doc=svc.upload(u,kb,'retained.txt',b'fund 123456')
+    asyncio.run(Worker(svc.db,svc.s,svc.model).once())
+    with svc.db.tx() as c:
+        username=c.execute('SELECT username FROM users WHERE id=%s',(u,)).fetchone()['username']
+        othername=c.execute('SELECT username FROM users WHERE id=%s',(other,)).fetchone()['username']
+        stored=c.execute('SELECT storage_key FROM documents WHERE id=%s',(doc['id'],)).fetchone()['storage_key']
+    with TestClient(create_app(svc.s,FakeModel())) as client:
+        token=client.post('/auth/login',json={'username':username,'password':'test-password'}).json()['access_token']
+        client.headers['Authorization']='Bearer '+token
+        sid=client.post('/sessions').json()['id']
+        response=client.post('/sessions/'+sid+'/runs',json={'question':'fund 123456','knowledgeBaseIds':[kb]})
+        rid=response.headers['x-run-id']
+        messages=client.get('/sessions/'+sid+'/messages').json()
+        mids=[m['id'] for m in messages]
+        with svc.db.tx() as c:
+            assert c.execute('SELECT 1 FROM citations WHERE message_id=ANY(%s::uuid[])',(mids,)).fetchone()
+            assert c.execute('SELECT 1 FROM run_events WHERE run_id=%s',(rid,)).fetchone()
+            audit_ids=[r['id'] for r in c.execute('SELECT id FROM audit_events WHERE actor_id=%s',(u,)).fetchall()]
+        other_token=client.post('/auth/login',json={'username':othername,'password':'test-password'}).json()['access_token']
+        assert client.delete('/sessions/'+sid,headers={'Authorization':'Bearer '+other_token}).status_code==404
+        assert client.delete('/sessions/'+sid,headers={'Authorization':''}).status_code==401
+        assert client.get('/sessions/'+sid+'/messages').json()==messages
+        deleted=client.delete('/sessions/'+sid)
+        assert deleted.status_code==200 and deleted.json()=={'id':sid,'status':'deleted'}
+        assert client.delete('/sessions/'+sid).status_code==404
+        assert client.get('/sessions/'+sid+'/messages').status_code==404
+        assert all(s['id']!=sid for s in client.get('/sessions').json())
+        assert client.get('/documents/'+doc['id']+'/blocks').status_code==200
+        with svc.db.tx() as c:
+            assert not c.execute('SELECT 1 FROM sessions WHERE id=%s',(sid,)).fetchone()
+            assert not c.execute('SELECT 1 FROM messages WHERE session_id=%s',(sid,)).fetchone()
+            assert not c.execute('SELECT 1 FROM agent_runs WHERE session_id=%s',(sid,)).fetchone()
+            assert not c.execute('SELECT 1 FROM run_events WHERE run_id=%s',(rid,)).fetchone()
+            assert not c.execute('SELECT 1 FROM citations WHERE message_id=ANY(%s::uuid[])',(mids,)).fetchone()
+            remaining=[r['id'] for r in c.execute('SELECT id FROM audit_events WHERE actor_id=%s',(u,)).fetchall()]
+            assert set(audit_ids)<=set(remaining)
+            assert c.execute("SELECT count(*) AS n FROM audit_events WHERE action='delete_session' AND resource_id=%s AND actor_id=%s",(sid,u)).fetchone()['n']==1
+        assert (svc.s.storage/stored).read_bytes()==b'fund 123456'
+
+
+def test_http_delete_session_busy_and_stale_run(system):
+    svc,u,_,kb,_=system
+    with svc.db.tx() as c:
+        username=c.execute('SELECT username FROM users WHERE id=%s',(u,)).fetchone()['username']
+    with TestClient(create_app(svc.s,FakeModel())) as client:
+        token=client.post('/auth/login',json={'username':username,'password':'test-password'}).json()['access_token']
+        client.headers['Authorization']='Bearer '+token
+        sid=client.post('/sessions').json()['id']
+        rid,_,_=Runtime(svc).begin(u,sid,[kb],'pending')
+        response=client.delete('/sessions/'+sid)
+        assert response.status_code==409 and response.json()['error']['code']=='SESSION_BUSY'
+        assert len(client.get('/sessions/'+sid+'/messages').json())==1
+        assert client.get('/sessions/'+sid+'/runs').json()[0]['state']=='running'
+        with svc.db.tx() as c:
+            assert not c.execute("SELECT 1 FROM audit_events WHERE action='delete_session' AND resource_id=%s",(sid,)).fetchone()
+            c.execute("UPDATE agent_runs SET started_at=now()-interval '181 seconds' WHERE id=%s",(rid,))
+        assert client.delete('/sessions/'+sid).status_code==200
+        empty=client.post('/sessions').json()['id']
+        assert client.delete('/sessions/'+empty).status_code==200

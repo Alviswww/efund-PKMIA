@@ -126,7 +126,7 @@ export async function consumeSSE(
 export const errors: Record<string, string> = {
   UNAUTHORIZED: "登录已过期，请重新登录",
   NOT_FOUND: "资源不存在或无权访问",
-  SESSION_BUSY: "上一轮正在收敛，请稍候重试",
+  SESSION_BUSY: "会话仍在运行或收敛中，请稍候重试",
   FOLDER_CYCLE: "不能将目录移入自身或子目录",
   DUPLICATE_IN_TARGET: "目标知识库已存在相同内容文档",
   INVALID_STATE: "仅失败状态的文档可重试",

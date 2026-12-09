@@ -137,6 +137,23 @@ def create_app(settings=None,model=None):
                 'LEFT JOIN LATERAL (SELECT started_at,knowledge_base_ids FROM agent_runs WHERE session_id=s.id ORDER BY started_at DESC,id DESC LIMIT 1) r ON true '
                 'WHERE s.owner_id=%s ORDER BY r.started_at DESC NULLS LAST,s.id',(u,)).fetchall()
 
+    @app.delete('/sessions/{ident}')
+    def delete_session(ident:UUID,u:User):
+        with db.tx() as c:
+            if not c.execute('SELECT id FROM sessions WHERE id=%s AND owner_id=%s FOR UPDATE',(ident,u)).fetchone():
+                raise DomainError('NOT_FOUND',404)
+            c.execute("UPDATE agent_runs SET state='failed',error_code='INTERRUPTED',finished_at=now() "
+                      "WHERE session_id=%s AND state='running' AND started_at<now()-interval '180 seconds'",(ident,))
+            if c.execute("SELECT 1 FROM agent_runs WHERE session_id=%s AND state='running'",(ident,)).fetchone():
+                raise DomainError('SESSION_BUSY',409)
+            c.execute('DELETE FROM run_events WHERE run_id IN (SELECT id FROM agent_runs WHERE session_id=%s)',(ident,))
+            c.execute('DELETE FROM agent_runs WHERE session_id=%s',(ident,))
+            c.execute('DELETE FROM citations WHERE message_id IN (SELECT id FROM messages WHERE session_id=%s)',(ident,))
+            c.execute('DELETE FROM messages WHERE session_id=%s',(ident,))
+            c.execute('DELETE FROM sessions WHERE id=%s',(ident,))
+            service.audit(c,u,'delete_session',ident)
+        return {'id':str(ident),'status':'deleted'}
+
     @app.get('/sessions/{ident}/runs')
     def runs(ident:UUID,u:User):
         with db.tx() as c:
