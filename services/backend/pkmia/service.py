@@ -7,6 +7,8 @@ from psycopg.types.json import Jsonb
 from .db import DomainError
 from .migrate import profile
 from .parsing import MAX_BYTES, PARSER_VERSION
+from .memory import invalidate_for_document
+from .retrieval import BM25Index, entity_alignment_bonus, extract_financial_entities, tokenize_terms
 
 
 def vector_literal(vector):
@@ -137,6 +139,7 @@ class Service:
                       '(SELECT id FROM document_versions WHERE document_id=%s)',(ident,))
             for table in ('chunks','source_blocks'):
                 c.execute(f'DELETE FROM {table} WHERE version_id IN (SELECT id FROM document_versions WHERE document_id=%s)',(ident,))
+            invalidate_for_document(c,ident,'DOCUMENT_DELETED')
             self.audit(c,user,'delete',ident,row['current_version_id'])
         (self.s.storage/row['storage_key']).unlink(missing_ok=True)
         return {'id':str(ident),'status':'deleted'}
@@ -166,31 +169,72 @@ class Service:
     async def search(self,user,ids,query,top):
         with self.db.tx() as c: self.authorize(c,user,ids)
         vector=(await self.model.embed([query]))[0]
+        # Safe OR-ed tsquery over CJK bigrams/trigrams + alphanumeric/entity tokens for PG GIN FTS.
+        q_tokens=list(dict.fromkeys(t for t in tokenize_terms(query) if t.replace('_','').replace('.','').replace('-','').isalnum()))[:32]
+        or_tsquery=' | '.join(f"'{t.replace(chr(39), '')}'" for t in q_tokens) if q_tokens else ''
+        ilike_pat='%'+query.replace('\\','\\\\').replace('%','\\%').replace('_','\\_')+'%'
         with self.db.tx() as c:
             self.authorize(c,user,ids)
-            candidates=c.execute('''WITH allowed AS MATERIALIZED (
-                SELECT ch.*,d.id AS document_id,d.name,v.version_no,b.id AS block_id,b.locator
-                FROM chunks ch JOIN document_versions v ON v.id=ch.version_id
-                JOIN documents d ON d.current_version_id=v.id JOIN knowledge_bases k ON k.id=d.knowledge_base_id
-                JOIN source_blocks b ON b.version_id=v.id AND b.ordinal=ch.start_block
-                WHERE k.owner_id=%s AND k.id=ANY(%s::uuid[]) AND d.deleted_at IS NULL AND d.status='ready'
-                ), dense AS (SELECT id,row_number() OVER(ORDER BY embedding <=> %s::vector,id) AS r FROM allowed
-                    ORDER BY embedding <=> %s::vector,id LIMIT 40),
-                keyword AS (SELECT id,row_number() OVER(ORDER BY
-                    ts_rank(search_vector,plainto_tsquery('simple',%s)) DESC,similarity(retrieval_text,%s) DESC,id) AS r
-                    FROM allowed WHERE search_vector @@ plainto_tsquery('simple',%s)
-                    OR retrieval_text ILIKE %s OR similarity(retrieval_text,%s)>0.01
-                    ORDER BY ts_rank(search_vector,plainto_tsquery('simple',%s)) DESC,similarity(retrieval_text,%s) DESC,id LIMIT 40),
-                scores AS (SELECT id,sum(score) AS score FROM (
-                    SELECT id,1.0/(60+r) AS score FROM dense UNION ALL SELECT id,1.0/(60+r) FROM keyword
-                ) s GROUP BY id)
-                SELECT a.id,a.document_id,a.name,a.version_id,a.version_no,a.block_id,a.locator,a.text,s.score
-                FROM scores s JOIN allowed a ON a.id=s.id ORDER BY s.score DESC,a.id LIMIT %s''',
-                (user,ids,vector_literal(vector),vector_literal(vector),query,query,query,
-                 '%'+query.replace('\\','\\\\').replace('%','\\%').replace('_','\\_')+'%',query,query,query,top)).fetchall()
-        seen=set(); results=[]
-        for r in candidates:
-            key=hashlib.sha256(r['text'].encode()).hexdigest()
-            if key not in seen:
-                seen.add(key); results.append(r)
+            if or_tsquery:
+                candidates=c.execute('''WITH allowed AS MATERIALIZED (
+                    SELECT ch.*,d.id AS document_id,d.name,v.version_no,b.id AS block_id,b.locator
+                    FROM chunks ch JOIN document_versions v ON v.id=ch.version_id
+                    JOIN documents d ON d.current_version_id=v.id JOIN knowledge_bases k ON k.id=d.knowledge_base_id
+                    JOIN source_blocks b ON b.version_id=v.id AND b.ordinal=ch.start_block
+                    WHERE k.owner_id=%s AND k.id=ANY(%s::uuid[]) AND d.deleted_at IS NULL AND d.status='ready'
+                    ), dense AS (SELECT id,row_number() OVER(ORDER BY embedding <=> %s::vector,id) AS dr FROM allowed
+                        ORDER BY embedding <=> %s::vector,id LIMIT 50),
+                    keyword AS (SELECT id,row_number() OVER(ORDER BY
+                        ts_rank_cd(search_vector,to_tsquery('simple',%s)) DESC,similarity(retrieval_text,%s) DESC,id) AS kr
+                        FROM allowed WHERE search_vector @@ to_tsquery('simple',%s)
+                        OR retrieval_text ILIKE %s OR similarity(retrieval_text,%s)>0.01
+                        ORDER BY ts_rank_cd(search_vector,to_tsquery('simple',%s)) DESC,similarity(retrieval_text,%s) DESC,id LIMIT 50),
+                    merged AS (SELECT coalesce(d.id,k.id) AS id,d.dr,k.kr FROM dense d FULL OUTER JOIN keyword k ON d.id=k.id)
+                    SELECT a.id,a.document_id,a.name,a.version_id,a.version_no,a.block_id,a.locator,
+                           a.start_block,a.end_block,a.text,a.retrieval_text,m.dr,m.kr
+                    FROM merged m JOIN allowed a ON a.id=m.id''',
+                    (user,ids,vector_literal(vector),vector_literal(vector),or_tsquery,query,or_tsquery,
+                     ilike_pat,query,or_tsquery,query)).fetchall()
+            else:
+                candidates=c.execute('''WITH allowed AS MATERIALIZED (
+                    SELECT ch.*,d.id AS document_id,d.name,v.version_no,b.id AS block_id,b.locator
+                    FROM chunks ch JOIN document_versions v ON v.id=ch.version_id
+                    JOIN documents d ON d.current_version_id=v.id JOIN knowledge_bases k ON k.id=d.knowledge_base_id
+                    JOIN source_blocks b ON b.version_id=v.id AND b.ordinal=ch.start_block
+                    WHERE k.owner_id=%s AND k.id=ANY(%s::uuid[]) AND d.deleted_at IS NULL AND d.status='ready'
+                    ), dense AS (SELECT id,row_number() OVER(ORDER BY embedding <=> %s::vector,id) AS dr FROM allowed
+                        ORDER BY embedding <=> %s::vector,id LIMIT 50)
+                    SELECT a.id,a.document_id,a.name,a.version_id,a.version_no,a.block_id,a.locator,
+                           a.start_block,a.end_block,a.text,a.retrieval_text,d.dr,NULL::bigint AS kr
+                    FROM dense d JOIN allowed a ON a.id=d.id''',
+                    (user,ids,vector_literal(vector),vector_literal(vector))).fetchall()
+        if not candidates:
+            return {'chunks':[],'scoreType':'rrf'}
+        # Lexical-dominant hybrid fusion (CJK BM25 + financial entity alignment + dense RRF)
+        bm25_scores=BM25Index([r['retrieval_text'] for r in candidates]).score_all(query)
+        bm25_order={idx:rank for rank,idx in enumerate(
+            sorted([i for i,sc in enumerate(bm25_scores) if sc>0],key=lambda i:bm25_scores[i],reverse=True),1)}
+        q_entities=extract_financial_entities(query)
+        rescored=[]
+        for i,r in enumerate(candidates):
+            score=0.0
+            if r['dr'] is not None: score+=0.20/(45.0+r['dr'])
+            br=bm25_order.get(i)
+            if br is not None: score+=0.80/(45.0+br)
+            elif r['kr'] is not None: score+=0.40/(45.0+r['kr'])
+            score+=entity_alignment_bonus(q_entities,extract_financial_entities(r['retrieval_text']))
+            rescored.append((score,r))
+        rescored.sort(key=lambda x:(x[0],str(x[1]['id'])),reverse=True)
+        seen_spans=set(); seen_text=set(); results=[]
+        for score,r in rescored:
+            span=(r['document_id'],r['start_block'],r['end_block'])
+            tkey=hashlib.sha256(r['text'].encode()).hexdigest()
+            if span in seen_spans or tkey in seen_text: continue
+            seen_spans.add(span); seen_text.add(tkey)
+            results.append({
+                'id':r['id'],'document_id':r['document_id'],'name':r['name'],'version_id':r['version_id'],
+                'version_no':r['version_no'],'block_id':r['block_id'],'locator':r['locator'],
+                'text':r['text'],'score':round(score,6),
+            })
+            if len(results)>=top: break
         return {'chunks':results,'scoreType':'rrf'}

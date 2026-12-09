@@ -12,6 +12,7 @@ import {
   type RunEvent,
   type Citation,
 } from "./core";
+import { TraceWaterfall } from "./TraceWaterfall";
 export interface Message {
   id: string;
   role: string;
@@ -55,6 +56,7 @@ export function AgentActivityPanel({ message }: { message: Message }) {
     : last?.type === "tool_finished" ? "正在核对工具结果…"
     : `正在第 ${turn} 轮推理…`;
   const [expanded, setExpanded] = useState(active);
+  const [viewMode, setViewMode] = useState<"timeline" | "trace">("timeline");
   const [now, setNow] = useState(Date.now);
   useEffect(() => setExpanded(active), [active]);
   useEffect(() => {
@@ -74,6 +76,10 @@ export function AgentActivityPanel({ message }: { message: Message }) {
   );
   // Reserved extension slots: rendered only when the backend actually emits them.
   const plan = events.filter((e) => e.type === "plan_updated").at(-1);
+  const routeEv = events.find((e) => e.type === "route_decided" && e.tier);
+  const routeBadge = routeEv?.tier === "multi_agent" ? "多Agent"
+    : routeEv?.tier === "single_plan" ? "轻量规划"
+    : routeEv?.tier === "fast" ? "快路径" : "";
   const thinking = events
     .filter((e) => e.type === "thinking_delta")
     .map((e) => e.text || "")
@@ -91,12 +97,36 @@ export function AgentActivityPanel({ message }: { message: Message }) {
           {active ? stage : cancelled ? "已取消" : failed ? "核对失败" : "核对完成"}
         </span>
         <span className="activity-summary">
-          {turns.length} 轮 · {tools.length} 次工具调用 · {duration}
+          {routeBadge ? `${routeBadge} · ` : ""}{turns.length} 轮 · {tools.length} 次工具调用 · {duration}
         </span>
         <ChevronRight size={14} className={expanded ? "rotated" : ""} />
       </button>
       {expanded && (
         <div className="activity-body">
+          <div className="activity-tabs" role="tablist" aria-label="调用轨迹视图切换">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={viewMode === "timeline"}
+              className={viewMode === "timeline" ? "active" : ""}
+              onClick={() => setViewMode("timeline")}
+            >
+              时间线
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={viewMode === "trace"}
+              className={viewMode === "trace" ? "active" : ""}
+              onClick={() => setViewMode("trace")}
+            >
+              Trace 瀑布图
+            </button>
+          </div>
+          {viewMode === "trace" ? (
+            <TraceWaterfall events={events} active={active} />
+          ) : (
+            <>
           {plan?.steps && (
             <ul className="activity-plan">
               {plan.steps.map((step, i) => <li key={i}>{step}</li>)}
@@ -162,6 +192,8 @@ export function AgentActivityPanel({ message }: { message: Message }) {
               {end?.error && <p className="error">{errorText(new Error(end.error.code))}</p>}
             </details>;
           })}
+            </>
+          )}
         </div>
       )}
     </section>

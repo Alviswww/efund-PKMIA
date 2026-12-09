@@ -23,6 +23,7 @@ import {
 import { Answer, locator, type Message } from "./Answer";
 import { Api } from "./api";
 import { ThinkingToggle, SessionTitle, SidebarSection, SessionItem } from "./ChatControls";
+import { MemoryDrawer, type UserMemory } from "./MemoryDrawer";
 import {
   folderTree,
   folderPath,
@@ -280,6 +281,10 @@ function App() {
   const [reading, setReading] = useState<Reading | null>(null),
     [readingBusy, setReadingBusy] = useState(false),
     readingRequest = useRef(0);
+  const [memories, setMemories] = useState<UserMemory[]>([]),
+    [memoryOpen, setMemoryOpen] = useState(false),
+    [memoryBusy, setMemoryBusy] = useState(false),
+    [memoryError, setMemoryError] = useState("");
   type ModalState =
     | { kind: "kb" }
     | { kind: "folder"; node?: Folder; parent?: string }
@@ -306,6 +311,39 @@ function App() {
     if (generation !== epoch.current) return;
     setKbs(rows);
     setKb((old) => (rows.some((r) => r.id === old) ? old : rows[0]?.id || ""));
+  };
+  const loadMemories = async () => {
+    try {
+      const rows = await api.get<UserMemory[]>("/memories");
+      setMemories(rows);
+      setMemoryError("");
+    } catch (e) {
+      setMemoryError(errorText(e));
+    }
+  };
+  const addMemory = async (content: string) => {
+    setMemoryBusy(true);
+    setMemoryError("");
+    try {
+      await api.send<UserMemory>("/memories", { content });
+      await loadMemories();
+    } catch (e) {
+      setMemoryError(errorText(e));
+    } finally {
+      setMemoryBusy(false);
+    }
+  };
+  const removeMemory = async (id: string) => {
+    setMemoryBusy(true);
+    setMemoryError("");
+    try {
+      await api.send(`/memories/${id}`, undefined, "DELETE");
+      setMemories((old) => old.filter((m) => m.id !== id));
+    } catch (e) {
+      setMemoryError(errorText(e));
+    } finally {
+      setMemoryBusy(false);
+    }
   };
   const loadSessions = async () => {
     const generation = epoch.current;
@@ -1105,8 +1143,32 @@ function App() {
                   <SessionTitle title={sessions.find((s) => s.id === session)?.title || "新的资料核对"} />
                 </h2>
               </div>
-              <span className="muted">已选 {scope.length} 个知识库</span>
+              <div className="chat-heading-actions">
+                <span className="muted">已选 {scope.length} 个知识库</span>
+                <button
+                  type="button"
+                  className="ghost-btn memory-trigger"
+                  onClick={() => {
+                    const next = !memoryOpen;
+                    setMemoryOpen(next);
+                    if (next) void loadMemories();
+                  }}
+                >
+                  长期记忆{memories.filter((m) => m.status === "active").length > 0
+                    ? ` (${memories.filter((m) => m.status === "active").length})`
+                    : ""}
+                </button>
+              </div>
             </div>
+            <MemoryDrawer
+              open={memoryOpen}
+              memories={memories}
+              busy={memoryBusy}
+              error={memoryError}
+              onClose={() => setMemoryOpen(false)}
+              onAdd={addMemory}
+              onDelete={removeMemory}
+            />
             <div className="conversation">
               {loading ? (
                 <p className="empty">正在还原历史消息与工具轨迹…</p>

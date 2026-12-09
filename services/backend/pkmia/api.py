@@ -12,6 +12,7 @@ from .migrate import check_profile
 from .service import Service
 from .runtime import Runtime
 from .auth import authenticate,login
+from .memory import create_preference, delete_memory, list_memories
 from .parsing import MAX_BYTES
 
 
@@ -28,6 +29,8 @@ class Ask(Body):
     question:str=Field(min_length=1,max_length=8000)
     knowledgeBaseIds:list[UUID]=Field(min_length=1,max_length=20)
     thinkingEnabled:bool=Field(default=False,strict=True)
+class MemoryCreate(Body):
+    content:str=Field(min_length=1,max_length=400)
 
 
 def create_app(settings=None,model=None):
@@ -186,6 +189,18 @@ def create_app(settings=None,model=None):
         with db.tx() as c:
             if not c.execute('SELECT 1 FROM agent_runs r JOIN sessions s ON s.id=r.session_id WHERE r.id=%s AND s.owner_id=%s',(ident,u)).fetchone(): raise DomainError('NOT_FOUND',404)
             return [r['payload'] for r in c.execute('SELECT payload FROM run_events WHERE run_id=%s ORDER BY sequence',(ident,)).fetchall()]
+
+    @app.get('/memories')
+    def memories(u:User):
+        return list_memories(db,u)
+
+    @app.post('/memories',status_code=201)
+    def add_memory(body:MemoryCreate,u:User):
+        return create_preference(db,u,body.content)
+
+    @app.delete('/memories/{ident}')
+    def remove_memory(ident:UUID,u:User):
+        return delete_memory(db,u,ident)
 
     @app.get('/citations/{ident}')
     def citation(ident:UUID,u:User):

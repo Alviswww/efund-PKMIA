@@ -55,7 +55,11 @@ export interface RunEvent {
   type: string;
   runId: string;
   sequence: number;
+  elapsedMs?: number;
   // Optional payloads emitted by the adaptive runtime.
+  tier?: "fast" | "single_plan" | "multi_agent";
+  score?: number;
+  reasons?: string[];
   steps?: string[];
   thinkingEnabled?: boolean;
   agentId?: string;

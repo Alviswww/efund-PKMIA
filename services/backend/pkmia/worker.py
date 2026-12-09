@@ -6,6 +6,8 @@ from .config import Settings
 from .model import Model
 from .migrate import check_profile
 from .parsing import parse, chunks
+from .memory import invalidate_for_document
+from .retrieval import build_search_lexemes
 from .service import vector_literal
 
 
@@ -55,10 +57,12 @@ class Worker:
                           (uuid4(),job['version_id'],i,b['block_type'],b['text'],Jsonb(b['locator'])))
             for p,v in zip(parts,vectors,strict=True):
                 c.execute("INSERT INTO chunks VALUES (%s,%s,%s,%s,%s,%s,%s,to_tsvector('simple',%s),%s::vector)",
-                    (uuid4(),job['version_id'],p['ordinal'],p['start_block'],p['end_block'],p['text'],p['retrieval_text'],p['retrieval_text'],vector_literal(v)))
+                    (uuid4(),job['version_id'],p['ordinal'],p['start_block'],p['end_block'],p['text'],p['retrieval_text'],
+                     build_search_lexemes(p['retrieval_text']),vector_literal(v)))
             c.execute("UPDATE documents SET status='ready' WHERE id=%s",(job['document_id'],))
             c.execute("UPDATE ingestion_jobs SET state='done',claim_token=NULL,lease_until=NULL WHERE id=%s",(job['job_id'],))
             c.execute('UPDATE document_versions SET error_code=NULL WHERE id=%s',(job['version_id'],))
+            invalidate_for_document(c,job['document_id'],'VERSION_UPDATED',keep_version_id=job['version_id'])
         return True
 
     def fail(self,job,code):

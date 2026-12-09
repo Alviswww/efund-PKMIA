@@ -801,3 +801,50 @@ def test_http_delete_session_busy_and_stale_run(system):
         assert client.delete('/sessions/'+sid).status_code==200
         empty=client.post('/sessions').json()['id']
         assert client.delete('/sessions/'+empty).status_code==200
+
+
+async def test_long_term_memory_isolation_and_version_invalidation(system):
+    from pkmia.memory import create_preference, delete_memory, invalidate_for_document, list_memories, load_scoped_active_memories
+    svc, u, other, kb, kb2 = system
+    d = svc.upload(u, kb, '化工A概要.txt', '易方达化工ETF联接A管理费0.15%，托管费0.05%。'.encode())
+    assert await Worker(svc.db, svc.s, svc.model).once()
+
+    # 1. Completed cited run persists a version-pinned verified_fact + extracted preference
+    events, _ = await agent_case(
+        system, FakeModel(), question='请记住以后都区分A/C份额；核查化工A管理费率', ids=[kb]
+    )
+    assert events[-1]['status'] == 'completed'
+    mems = list_memories(svc.db, u)
+    kinds = {m['kind'] for m in mems}
+    assert 'preference' in kinds and 'verified_fact' in kinds
+    assert all(m['status'] == 'active' for m in mems)
+
+    # 2. User isolation & KB scope isolation
+    assert list_memories(svc.db, other) == []
+    with pytest.raises(DomainError, match='NOT_FOUND'):
+        delete_memory(svc.db, other, mems[0]['id'])
+    kb1_scoped = load_scoped_active_memories(svc.db, u, [kb])
+    kb2_scoped = load_scoped_active_memories(svc.db, u, [kb2])
+    assert any(m['kind'] == 'verified_fact' for m in kb1_scoped)
+    assert not any(m['kind'] == 'verified_fact' for m in kb2_scoped)
+
+    # 3. Document version update marks old verified_fact stale
+    with svc.db.tx() as c:
+        updated = invalidate_for_document(c, d['id'], 'VERSION_UPDATED', keep_version_id=uuid4())
+    assert updated >= 1
+    mems_after_ver = list_memories(svc.db, u)
+    fact = next(m for m in mems_after_ver if m['kind'] == 'verified_fact')
+    assert fact['status'] == 'stale' and fact['stale_reason'] == 'VERSION_UPDATED'
+    assert not any(m['kind'] == 'verified_fact' for m in load_scoped_active_memories(svc.db, u, [kb]))
+
+    # 4. Re-verify fresh fact then delete document -> DOCUMENT_DELETED stale
+    events2, _ = await agent_case(system, FakeModel(), question='核查化工A管理费率', ids=[kb])
+    assert events2[-1]['status'] == 'completed'
+    svc.delete(u, d['id'])
+    mems_after_del = list_memories(svc.db, u)
+    assert any(m['kind'] == 'verified_fact' and m['status'] == 'stale' and m['stale_reason'] == 'DOCUMENT_DELETED' for m in mems_after_del)
+    assert not any(m['kind'] == 'verified_fact' for m in load_scoped_active_memories(svc.db, u, [kb]))
+
+    # 5. Manual preference CRUD
+    pref = create_preference(svc.db, u, '默认同时列出个人与机构赎回档')
+    assert delete_memory(svc.db, u, pref['id'])['status'] == 'deleted'

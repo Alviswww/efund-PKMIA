@@ -2,6 +2,7 @@ from io import BytesIO
 from pypdf import PdfReader
 from docx import Document
 from .db import DomainError
+from .retrieval import chunk_structure_parent_child
 
 PARSER_VERSION = 'library-v1'
 MAX_BYTES = 20 * 1024 * 1024
@@ -51,9 +52,6 @@ def parse(data: bytes, suffix: str):
 
 
 def chunks(blocks, name, metadata):
-    # One bounded source block per chunk keeps exact provenance; prefix is not original text.
-    prefix = '\n'.join([f'文档：{name}'] + [f'{k}：{metadata[k]}' for k in
-                       ('fund_code', 'share_class', 'report_period') if metadata.get(k)])
-    return [{'ordinal': i, 'start_block': i, 'end_block': i, 'text': b['text'],
-             'retrieval_text': prefix + '\n位置：' + str(b['locator']) + '\n' + b['text']}
-            for i, b in enumerate(blocks)]
+    # Financial structure-aware parent-child chunking: merges fragmented short blocks
+    # and splits long pages with overlap/heading context while keeping exact block provenance.
+    return chunk_structure_parent_child(blocks, name, metadata)

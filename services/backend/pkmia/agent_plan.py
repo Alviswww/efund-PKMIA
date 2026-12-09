@@ -1,8 +1,17 @@
-"""Bounded, validated planning and verification; documents remain untrusted data."""
+"""Bounded, validated planning, adaptive complexity routing, and verification; documents remain untrusted data."""
 import asyncio
+from dataclasses import dataclass
 import re
 from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
+from .retrieval import extract_financial_entities
+
+
+@dataclass(frozen=True)
+class RouteDecision:
+    tier: Literal['fast', 'single_plan', 'multi_agent']
+    score: float
+    reasons: tuple[str, ...]
 
 
 class Subtask(BaseModel):
@@ -25,10 +34,79 @@ class Verdict(BaseModel):
     refineQuery: str = Field(max_length=600)
 
 
+_DUAL_SHARE_RE = re.compile(r'(?:A\s*[/与和及、]\s*C|C\s*[/与和及、]\s*A|A类[^\n。；]{0,16}C类|C类[^\n。；]{0,16}A类)', re.I)
+_COMPARE_RE = re.compile(r'对比|比较|逐项|差异|区别|跨.*(?:期|库)')
+_COMPLIANCE_RE = re.compile(r'合规|准则|施行|监管|办法|规定')
+_SINGLE_DOC_RE = re.compile(r'仅核查|这份报告|该公告|费率一览中|招募说明书中|年度报告中|资料概要中|产品资料概要中|是否存在[^\n。；]{0,24}年年度报告')
+_DIMENSIONS = ('管理费', '托管费', '销售服务费', '申购费', '赎回费', '代码', '利润', '净值', '仓位', '审计', '风险', '分红', '适用范围', '交易所', '豁免')
+
+
+def route_query(question: str, scope) -> RouteDecision:
+    """Cost-aware 3-tier complexity router (fast / single_plan / multi_agent).
+
+    Replaces brittle regex triggers so single-doc lookups avoid unnecessary planning/subagent
+    fan-out while multi-KB, multi-entity, and cross-document comparisons retain full verification.
+    """
+    score = 0.0
+    reasons: list[str] = []
+    entities = extract_financial_entities(question)
+
+    if len(scope.knowledge_bases) > 1:
+        score += 2.5
+        reasons.append('multi_kb')
+
+    codes = {e for e in entities if e.startswith('code:')}
+    idxs = {e for e in entities if e.startswith('idx:')}
+    years = {e for e in entities if e.startswith('year:')}
+    has_compare = bool(_COMPARE_RE.search(question))
+    dual_share = bool(_DUAL_SHARE_RE.search(question))
+    # Avoid counting compound index names of a single fund (e.g. 沪深300自由现金流) as multi-entity.
+    multi_target = (
+        len(codes) >= 2
+        or len(years) >= 2
+        or (len(idxs) >= 2 and len(codes) == 0 and has_compare)
+    )
+    if multi_target:
+        score += 2.0
+        reasons.append('multi_entity')
+    elif dual_share:
+        score += 2.0
+        reasons.append('dual_share')
+
+    if has_compare:
+        score += 1.5
+        reasons.append('comparison_intent')
+
+    if _COMPLIANCE_RE.search(question) and (
+        len(scope.knowledge_bases) > 1 or re.search(r'报告|概要|基金|核对|条款|披露', question)
+    ):
+        score += 2.0
+        reasons.append('compliance_temporal')
+
+    dim_hits = sum(1 for d in _DIMENSIONS if d in question)
+    if dim_hits >= 4:
+        score += 1.0
+        reasons.append(f'multi_dim:{dim_hits}')
+
+    if len(scope.knowledge_bases) == 1 and not multi_target and _SINGLE_DOC_RE.search(question):
+        score = max(0.0, score - 1.5)
+        reasons.append('single_doc_discount')
+    elif len(scope.knowledge_bases) == 1 and _SINGLE_DOC_RE.search(question) and not has_compare:
+        score = max(0.0, score - 1.5)
+        reasons.append('single_doc_discount')
+
+    score = round(score, 2)
+    if score >= 3.5:
+        tier: Literal['fast', 'single_plan', 'multi_agent'] = 'multi_agent'
+    elif score >= 2.0:
+        tier = 'single_plan'
+    else:
+        tier = 'fast'
+    return RouteDecision(tier=tier, score=score, reasons=tuple(reasons))
+
+
 def needs_plan(question, scope):
-    return bool(re.search(r'对比|比较|差异|区别|跨.*(?:期|库)|合规|A.*C|C.*A', question, re.I)
-                or len(set(re.findall(r'\b\d{6}\b', question))) >= 2
-                or len(scope.knowledge_bases) > 1)
+    return route_query(question, scope).tier != 'fast'
 
 
 async def make_plan(model, question, usage):
