@@ -1,0 +1,177 @@
+{
+  "$defs": {
+    "Case": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "pattern": "^Q\\d{2,}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "category": {
+          "title": "Category",
+          "type": "string"
+        },
+        "fixture": {
+          "default": "demo",
+          "title": "Fixture",
+          "type": "string"
+        },
+        "turns": {
+          "items": {
+            "$ref": "#/$defs/Turn"
+          },
+          "minItems": 1,
+          "title": "Turns",
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "category",
+        "turns"
+      ],
+      "title": "Case",
+      "type": "object"
+    },
+    "Evidence": {
+      "additionalProperties": false,
+      "properties": {
+        "document": {
+          "title": "Document",
+          "type": "string"
+        },
+        "ordinal": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Ordinal"
+        },
+        "quote": {
+          "minLength": 1,
+          "title": "Quote",
+          "type": "string"
+        }
+      },
+      "required": [
+        "document",
+        "quote"
+      ],
+      "title": "Evidence",
+      "type": "object"
+    },
+    "Fact": {
+      "additionalProperties": false,
+      "properties": {
+        "label": {
+          "title": "Label",
+          "type": "string"
+        },
+        "pattern": {
+          "title": "Pattern",
+          "type": "string"
+        },
+        "evidence": {
+          "items": {
+            "$ref": "#/$defs/Evidence"
+          },
+          "minItems": 1,
+          "title": "Evidence",
+          "type": "array"
+        }
+      },
+      "required": [
+        "label",
+        "pattern",
+        "evidence"
+      ],
+      "title": "Fact",
+      "type": "object"
+    },
+    "Turn": {
+      "additionalProperties": false,
+      "properties": {
+        "question": {
+          "maxLength": 8000,
+          "minLength": 1,
+          "title": "Question",
+          "type": "string"
+        },
+        "kb_names": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Kb Names",
+          "type": "array"
+        },
+        "expected_facts": {
+          "items": {
+            "$ref": "#/$defs/Fact"
+          },
+          "minItems": 1,
+          "title": "Expected Facts",
+          "type": "array"
+        },
+        "forbidden_claims": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Forbidden Claims",
+          "type": "array"
+        },
+        "citation_policy": {
+          "default": "required",
+          "title": "Citation Policy",
+          "type": "string"
+        },
+        "source_docs": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Source Docs",
+          "type": "array"
+        },
+        "required_tools": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Required Tools",
+          "type": "array"
+        },
+        "plan_required": {
+          "default": false,
+          "title": "Plan Required",
+          "type": "boolean"
+        },
+        "reuse_citation": {
+          "default": false,
+          "title": "Reuse Citation",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "question",
+        "kb_names",
+        "expected_facts"
+      ],
+      "title": "Turn",
+      "type": "object"
+    }
+  },
+  "items": {
+    "$ref": "#/$defs/Case"
+  },
+  "type": "array",
+  "minItems": 20
+}

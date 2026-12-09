@@ -1,20 +1,27 @@
 """Local verification; restarts only this Compose database and restores to a new temporary DB."""
 import hashlib
+import argparse
 import json
 import subprocess
 import zipfile
+from pathlib import Path
 from uuid import uuid4
 import psycopg
 from psycopg import sql
 from .config import Settings,ROOT
 from .migrate import migrate
 
-TABLES=('users','knowledge_bases','documents','document_versions','source_blocks','chunks','ingestion_jobs','messages','citations','run_events')
+TABLES=('users','auth_tokens','knowledge_bases','folders','embedding_profiles','documents','document_versions',
+        'source_blocks','chunks','ingestion_jobs','sessions','messages','agent_runs','citations','run_events','audit_events')
 
 
 def snapshot(url):
     with psycopg.connect(url) as c:
-        return {t:c.execute(sql.SQL('SELECT count(*) FROM {}').format(sql.Identifier(t))).fetchone()[0] for t in TABLES}
+        result={}
+        for table in TABLES:
+            rows=c.execute(sql.SQL('SELECT to_jsonb(t)::text FROM {} t ORDER BY to_jsonb(t)::text').format(sql.Identifier(table))).fetchall()
+            result[table]={'count':len(rows),'sha256':hashlib.sha256('\n'.join(r[0] for r in rows).encode()).hexdigest()}
+        return result
 
 
 def docker(*args,input=None):
@@ -23,8 +30,11 @@ def docker(*args,input=None):
 
 
 def main():
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--output-dir',type=Path,default=ROOT/'artifacts')
+    args=parser.parse_args(); args.output_dir.mkdir(parents=True,exist_ok=True)
     s=Settings.load(); before=snapshot(s.database_url); name='pkmia_restore_'+uuid4().hex
-    report={}; backup=ROOT/'artifacts/d1b-backup.dump'; files=ROOT/'artifacts/d1b-files.zip'
+    report={}; backup=args.output_dir/'d1b-backup.dump'; files=args.output_dir/'d1b-files.zip'
     dump=docker('exec','-T','db','pg_dump','-U','pkmia_admin','-d','pkmia','--format=custom')
     backup.write_bytes(dump); backup.chmod(0o600)
     with psycopg.connect(s.admin_url) as c:
@@ -48,9 +58,9 @@ def main():
     finally:
         with psycopg.connect(s.admin_url,autocommit=True) as c:
             c.execute(sql.SQL('DROP DATABASE {} WITH (FORCE)').format(sql.Identifier(name)))
-    report['rowCounts']=before
-    report['status']='passed' if all(v for k,v in report.items() if k!='rowCounts') else 'failed'
-    (ROOT/'artifacts/d1b-persistence.json').write_text(json.dumps(report,indent=2))
+    report['tableSnapshots']=before
+    report['status']='passed' if all(v for k,v in report.items() if k!='tableSnapshots') else 'failed'
+    (args.output_dir/'d1b-persistence.json').write_text(json.dumps(report,indent=2))
     print(json.dumps(report,indent=2))
     if report['status']!='passed':raise SystemExit(1)
 

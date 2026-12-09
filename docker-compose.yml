@@ -1,4 +1,4 @@
-# D1-B local database. Application and worker run using the backend commands.
+# Full local stack; development can still start just `db`.
 name: pkmia
 services:
   db:
@@ -19,5 +19,59 @@ services:
       start_period: 10s
     restart: unless-stopped
     shm_size: 128mb
+  migrate:
+    build:
+      context: .
+      dockerfile: services/backend/Dockerfile
+    image: pkmia-backend:local
+    env_file: .env
+    command: ["migrate"]
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no"
+  api:
+    build:
+      context: .
+      dockerfile: services/backend/Dockerfile
+    image: pkmia-backend:local
+    env_file: .env
+    command: ["api"]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    ports:
+      - "127.0.0.1:${PKMIA_API_PORT:-8000}:8000"
+    volumes:
+      - ${PKMIA_COMPOSE_STORAGE_DIR:-./artifacts/files}:/data/files
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 5s
+      timeout: 4s
+      retries: 12
+    restart: unless-stopped
+  worker:
+    build:
+      context: .
+      dockerfile: services/backend/Dockerfile
+    image: pkmia-backend:local
+    env_file: .env
+    command: ["worker"]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    volumes:
+      - ${PKMIA_COMPOSE_STORAGE_DIR:-./artifacts/files}:/data/files
+    restart: unless-stopped
+  web:
+    build:
+      context: .
+      dockerfile: services/web/Dockerfile
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${PKMIA_WEB_PORT:-8080}:80"
+    restart: unless-stopped
 volumes:
   d1b_pgdata:

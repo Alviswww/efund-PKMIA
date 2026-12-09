@@ -26,6 +26,7 @@ async def verify(output):
     report={'status':'failed','transport':'stdio','embedding':'real configured service',
             'timestamp':datetime.now(timezone.utc).isoformat(),'documents':[],'checks':[]}
     env={**os.environ,'PKMIA_MCP_TOKEN':token}
+    env.pop('PKMIA_MCP_KB_IDS',None)
     params=StdioServerParameters(command=sys.executable,args=['-m','pkmia.mcp_server'],
                                 cwd=str(ROOT/'services/backend'),env=env)
     try:

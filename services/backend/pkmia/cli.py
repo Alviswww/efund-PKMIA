@@ -18,7 +18,8 @@ def main():
     try:
         if args.command=='mcp-token':
             try:
-                token=login(db,args.username,getpass.getpass('Password: '))
+                password=getpass.getpass('Password: ') if sys.stdin.isatty() else sys.stdin.readline().rstrip('\r\n')
+                token=login(db,args.username,password)
             except DomainError:
                 print('UNAUTHORIZED',file=sys.stderr)
                 raise SystemExit(1) from None

@@ -1,8 +1,10 @@
-# 后端设计与运行（D1-B / 模块 A / 模块 B）
+# 后端设计与运行（D1-B / 模块 A / 模块 B / 模块 C）
 
-范围：PostgreSQL + pgvector 迁移、PG 入库队列、PDF/DOCX/TXT 库解析、混合检索、FastAPI 显式工具循环与三个真实只读工具。前端实现及验证边界见 [前端规划与实现](frontend-plan.md) 和 [前端验证](verification/d1-frontend.md)。模块 B 提供独立只读 MCP 与组合 Skill，见 [MCP 运行与边界](mcp-skill.md)；20 条金融质量评测、完整交付材料仍属后续模块。
+范围：PostgreSQL + pgvector 迁移、PG 入库队列、PDF/DOCX/TXT 库解析、混合检索、FastAPI 显式工具循环与三个真实只读工具。前端实现及验证边界见 [前端规划与实现](frontend-plan.md) 和 [前端验证](verification/d1-frontend.md)。模块 B 提供独立只读 MCP 与组合 Skill，见 [MCP 运行与边界](mcp-skill.md)；模块 C 的 20 条金融质量评测、消融、并发／故障与容器复现见[评测报告](evaluation-report.md)。录屏、PPT 和业务人工复核仍待补。
 
 ## 本地运行
+
+容器全栈运行使用 [README 的一条命令部署](../README.md#一条命令本地部署)；以下为本机开发模式。容器入口使用 `db:5432` 并编码数据库密码，文件挂载至 `/data/files`；Web 镜像只含静态产物与 Nginx 配置，`/api/` 去前缀代理且关闭 SSE 缓冲。新增服务不改变已有数据库卷。
 
 前提：Docker/Compose、Python 3.12+、uv，已有可访问的 OpenAI 兼容模型与 Embedding 配置。保留已有 `.env`，按根目录 `.env.example` 补齐数据库密码、两个连接串、1024 维 Embedding 及演示账号密码。初始化管理员与应用角色必须使用不同密码。Python 运行时默认单次输出上限 4096 tokens；TS 基线的 512 配置不控制 Python 运行时。
 
@@ -126,4 +128,4 @@ PKMIA_TEST_DB=1 .venv/bin/python -m pytest -q
 
 真实验证器仅选定基金 PDF、基金费率 DOCX 和公开公告 TXT，不读取目录内 API 使用说明。真实结果与模拟模型工程测试分开记录，证据见 [D1-B 验证](verification/d1-backend.md)。Q-09 独立模型复现边界仍待确定，不据本地启动标记 C-03 全部通过。
 
-迁移重放、数据库容器重启和备份恢复验证命令：`.venv/bin/python -m pkmia.verify_persistence`。只在没有活动入库／对话请求时执行；会重启本 compose 的 db 并创建、清理临时恢复库，原文件与数据库备份均保存在忽略的 artifacts 下。
+迁移重放、数据库容器重启和备份恢复验证命令：`.venv/bin/python -m pkmia.verify_persistence`，可用 `--output-dir` 指定独立证据目录。只在没有活动入库／对话请求时执行；会重启本 compose 的 db 并创建、清理临时恢复库，原文件与数据库备份均保存在忽略的 artifacts 下。当前比较 16 张业务表的行数与内容哈希，而非只比较行数；文件同时核对 ZIP 可恢复性与持久文件哈希。模块 C 的 `compose_verify` 将该检查限定到独立 smoke 项目、数据库端口与文件目录，不重启演示库。

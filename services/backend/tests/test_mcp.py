@@ -96,6 +96,7 @@ async def test_stdio_chain_and_dynamic_scope(system,embedding_url):
                          ('search_chunks',{**args,'topK':True}),('search_chunks',{**args,'token':'secret'}),
                          ('read_document',{**read,'maxBlocks':0})]:
             await call(session,name,bad,'INVALID_ARGUMENTS')
+        await call(session,'secret_admin_tool',{},'UNKNOWN_TOOL')
         new=svc.create_kb(u,'new')['id']
         assert new in {k['id'] for k in (await call(session,'list_knowledge_bases'))['knowledgeBases']}
         with svc.db.tx() as c: c.execute('DELETE FROM knowledge_bases WHERE id=%s',(new,))
@@ -110,6 +111,7 @@ async def test_stdio_chain_and_dynamic_scope(system,embedding_url):
     with svc.db.tx() as c:
         events=c.execute("SELECT action FROM audit_events WHERE action LIKE 'mcp:%%'").fetchall()
     assert any(e['action']=='mcp:search_chunks:ok' for e in events)
+    assert any(e['action']=='mcp:unknown:UNKNOWN_TOOL' for e in events)
     assert not any('secret' in e['action'] or 'fund' in e['action'] for e in events)
 
 
@@ -143,7 +145,7 @@ def test_cli_token_stdout_only(system):
         username=c.execute('SELECT username FROM users WHERE id=%s',(u,)).fetchone()['username']
     result=subprocess.run([sys.executable,'-m','pkmia.cli','mcp-token','--username',username],
         cwd=Path(__file__).resolve().parents[1],env=os.environ.copy(),input='test-password\n',
-        capture_output=True,text=True,timeout=20)
+        capture_output=True,text=True,timeout=20,start_new_session=True)
     assert result.returncode==0
     token=result.stdout.strip()
     assert len(result.stdout.splitlines())==1 and len(token)>30
@@ -152,6 +154,6 @@ def test_cli_token_stdout_only(system):
     assert authenticate(svc.db,token)==u
     failed=subprocess.run([sys.executable,'-m','pkmia.cli','mcp-token','--username',username],
         cwd=Path(__file__).resolve().parents[1],env=os.environ.copy(),input='wrong-password\n',
-        capture_output=True,text=True,timeout=20)
+        capture_output=True,text=True,timeout=20,start_new_session=True)
     assert failed.returncode==1 and failed.stdout==''
     assert 'wrong-password' not in failed.stderr and 'UNAUTHORIZED' in failed.stderr
