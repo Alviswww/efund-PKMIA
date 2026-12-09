@@ -309,7 +309,8 @@ async def evaluate(args, settings, username, password):
             result = {'session': session, 'turns': [], 'passed': False}
             report['cases'][case.id] = result
             for turn in case.turns:
-                reserve_run(args.budget_file, f'{args.mode}/{case.id}/{len(result["turns"]) + 1}')
+                reserve_run(args.budget_file, f'{args.mode}/{case.id}/{len(result["turns"]) + 1}',
+                            getattr(args, 'budget_limit', 35))
                 report['attempted_runs'] += 1
                 save(args.output, report)  # Count attempts before I/O, including interrupted runs.
                 try:
@@ -364,9 +365,10 @@ def main():
     parser.add_argument('--regrade', action='store_true', help='Recheck stored responses without database/model access')
     parser.add_argument('--validate-only', action='store_true')
     parser.add_argument('--max-runs', type=int, default=35, help='HTTP conversation turns, including failed attempts')
+    parser.add_argument('--budget-limit', type=int, default=35, help='Shared ledger limit across evaluation invocations')
     args = parser.parse_args()
-    if args.max_runs < 1:
-        parser.error('--max-runs must be positive')
+    if args.max_runs < 1 or args.budget_limit < 1:
+        parser.error('--max-runs and --budget-limit must be positive')
     try:
         asyncio.run(dispatch(args))
     except Exception:

@@ -660,3 +660,81 @@ async def test_researchers_inherit_run_thinking_choice(system):
     events=[e async for e in runtime.events(rid,scope,context)]
     assert events[-1]['status']=='completed' and events[0]['thinkingEnabled']
     assert any(research for research,enabled in flags) and all(enabled for research,enabled in flags)
+
+
+def test_date_order_conflict_precision():
+    from pkmia.agent_plan import date_order_conflict
+    err=date_order_conflict('概要送出日期（2026年12月3日）早于新准则施行日（2026年5月1日）')
+    assert err and err['left']=='2026-12-03' and err['right']=='2026-05-01' and err['actual']=='晚于'
+    assert date_order_conflict('送出日2026-04-22，晚于2026-05-01施行的准则')['actual']=='早于'
+    assert date_order_conflict('2026年5月1日先于2026-05-01')['actual']=='等于（同一日）'
+    assert date_order_conflict('2026年4月22日早于2026年5月1日') is None
+    assert date_order_conflict('2026-12-03 晚于 2026-05-01') is None
+    assert date_order_conflict('甲基金于2026年12月3日成立，乙基金早于2026年5月1日成立') is None
+
+
+async def test_tool_payload_hides_block_ids_from_model_while_preserving_event_refs(system):
+    svc,u,_,kb,_=system
+    doc=svc.upload(u,kb,'A500.txt','管理费0.50%，托管费0.10%'.encode())
+    await Worker(svc.db,svc.s,svc.model).once()
+    tool_payloads=[]
+    class InspectingModel(FakeModel):
+        def __init__(self): super().__init__(); self.step=0
+        async def stream(self,messages,tools,*,thinking_enabled=False):
+            if messages[-1]['role']=='tool': tool_payloads.append(json.loads(messages[-1]['content']))
+            self.step+=1
+            if self.step==1:
+                yield {'choices':[{'delta':{'tool_calls':[{'index':0,'id':'c1','function':{'name':'search_chunks','arguments':json.dumps({'query':'管理费','knowledgeBaseIds':[kb],'topK':1})}}]},'finish_reason':'tool_calls'}]}
+            elif self.step==2:
+                yield {'choices':[{'delta':{'tool_calls':[{'index':0,'id':'c2','function':{'name':'read_document','arguments':json.dumps({'documentId':doc['id'],'startBlock':0,'maxBlocks':1})}}]},'finish_reason':'tool_calls'}]}
+            else:
+                cid=tool_payloads[-1]['blocks'][0]['citationId']
+                yield {'choices':[{'delta':{'content':f'管理费0.50%[cite:{cid}]'},'finish_reason':'stop'}]}
+    events,_=await agent_case(system,InspectingModel(),question='核查管理费')
+    assert events[-1]['status']=='completed'
+    chunk_obj=tool_payloads[0]['chunks'][0]; block_obj=tool_payloads[1]['blocks'][0]
+    assert list(chunk_obj)[0]=='citationId' and 'block_id' not in chunk_obj and 'version_id' not in chunk_obj and 'id' not in chunk_obj
+    assert list(block_obj)[0]=='citationId' and 'id' not in block_obj and 'versionId' not in tool_payloads[1]
+    finished=[e for e in events if e['type']=='tool_finished']
+    assert all('blockId' in e['citations'][0] and 'versionId' in e['citations'][0] for e in finished)
+
+
+async def test_researcher_tool_limit_synthesizes_and_plan_repairs_citation_and_date(system):
+    await prepare_evidence(system)
+    seen_tools=[]; repair_prompts=[]
+    class OveragerAndBadDraft(PlannedModel):
+        def __init__(self): super().__init__(); self.sub_turns={}
+        async def stream(self,messages,tools,*,thinking_enabled=False):
+            research='你是只读资料核查员' in messages[0]['content']
+            ids=messages[0]['content'].split('允许知识库：')[1].split('\n')[0].split(',')
+            if research:
+                key=messages[1]['content']; turn=self.sub_turns.get(key,0); self.sub_turns[key]=turn+1
+                seen_tools.append((key,turn,bool(tools)))
+                if turn==0:
+                    yield {'choices':[{'delta':{'tool_calls':[
+                        {'index':0,'id':'s1','function':{'name':'search_chunks','arguments':json.dumps({'query':'A份额','knowledgeBaseIds':ids,'topK':1})}},
+                        {'index':1,'id':'s2','function':{'name':'search_chunks','arguments':json.dumps({'query':'费率','knowledgeBaseIds':ids,'topK':1})}}
+                    ]},'finish_reason':'tool_calls'}],'usage':{'total_tokens':5}}
+                elif turn==1:
+                    # 2 more parallel calls when only 1 slot remains in tool_limit=3
+                    yield {'choices':[{'delta':{'tool_calls':[
+                        {'index':0,'id':'s3','function':{'name':'search_chunks','arguments':json.dumps({'query':'0.15%','knowledgeBaseIds':ids,'topK':1})}},
+                        {'index':1,'id':'s4','function':{'name':'search_chunks','arguments':json.dumps({'query':'超限','knowledgeBaseIds':ids,'topK':1})}}
+                    ]},'finish_reason':'tool_calls'}],'usage':{'total_tokens':5}}
+                else:
+                    raw=''.join(m['content'] for m in messages if isinstance(m.get('content'),str))
+                    refs=re.findall(r'"citationId":\s*"([^"]+)"',raw)
+                    yield {'choices':[{'delta':{'content':f'子代理汇总0.15%[cite:{refs[0]}]'},'finish_reason':'stop'}],'usage':{'total_tokens':5}}
+            elif '核验补检仅此一次' in messages[-1]['content']:
+                repair_prompts.append(messages[-1]['content'])
+                refs=re.findall(r'"citationId":\s*"([^"]+)"',messages[-1]['content'])
+                yield {'choices':[{'delta':{'content':f'修正后：2026年12月3日晚于2026年5月1日，费率0.15%[cite:{refs[0]}]'},'finish_reason':'stop'}],'usage':{'total_tokens':5}}
+            else:
+                # Emit bad citation ID AND reversed date while verifier says sufficient=True
+                yield {'choices':[{'delta':{'content':'草稿：2026年12月3日早于2026年5月1日，费率0.15%[cite:wrong-block-id]'},'finish_reason':'stop'}],'usage':{'total_tokens':5}}
+    events,_=await agent_case(system,OveragerAndBadDraft())
+    assert events[-1]['status']=='completed'
+    subs=[e for e in events if e['type']=='subagent_finished']
+    assert len(subs)==2 and all(e['status']=='completed' for e in subs)
+    assert any(turn==2 and not has_tools for _,turn,has_tools in seen_tools)
+    assert len(repair_prompts)==1 and 'wrong-block-id' in repair_prompts[0] and '实际晚于' in repair_prompts[0]
