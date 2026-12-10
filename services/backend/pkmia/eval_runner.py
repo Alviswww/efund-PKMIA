@@ -259,11 +259,13 @@ async def evaluation_api(settings, metrics=None):
 
 def context_fingerprint(settings, corpus, cases):
     digest = hashlib.sha256()
-    for name in ('runtime.py', 'agent_plan.py', 'model.py', 'tools.py', 'service.py', 'eval_runner.py'):
-        digest.update((Path(__file__).parent / name).read_bytes())
+    for path in sorted(Path(__file__).parent.glob('*.py')):
+        digest.update(path.name.encode()); digest.update(path.read_bytes())
     digest.update(json.dumps({'cases': [c.model_dump() for c in cases], 'corpus': corpus,
         'mode': settings.agent_mode, 'model': settings.chat_model, 'embedding': settings.embedding_model,
         'dimensions': settings.dimensions, 'multi': settings.enable_multi_agent,
+        'evaluation': {k:v for k,v in vars(settings).items() if k.startswith('eval_')},
+        'output_tokens': settings.output_tokens,
         'endpointHash': hashlib.sha256(settings.base_url.encode()).hexdigest()}, sort_keys=True).encode())
     return digest.hexdigest()
 
@@ -277,7 +279,7 @@ async def evaluate(args, settings, username, password):
     if any(c.fixture != args.fixture for c in cases):
         raise ValueError('Case fixture mismatch')
     metrics = {}
-    async with evaluation_api(settings, metrics) as url, httpx.AsyncClient(base_url=url, timeout=180) as client:
+    async with evaluation_api(settings, metrics) as url, httpx.AsyncClient(base_url=url, timeout=180, trust_env=False) as client:
         response = await client.post('/auth/login', json={'username': username, 'password': password})
         response.raise_for_status(); client.headers['Authorization'] = 'Bearer ' + response.json()['access_token']
         bases, docs, corpus = await catalog(client, cases)
@@ -301,6 +303,11 @@ async def evaluate(args, settings, username, password):
             existing = report['cases'].get(case.id, {})
             if existing.get('finished') or existing.get('passed'):
                 continue
+            if existing and getattr(args,'strict_experiment',False):
+                # An interrupted attempt is evidence, never silently send it again on resume.
+                existing.update(finished=True,interrupted=True,passed=False)
+                save(args.output,report)
+                continue
             if report['attempted_runs'] + len(case.turns) > args.max_runs:
                 report['status'] = 'budget_exhausted'; save(args.output, report)
                 return
@@ -309,19 +316,29 @@ async def evaluate(args, settings, username, password):
             result = {'session': session, 'turns': [], 'passed': False}
             report['cases'][case.id] = result
             for turn in case.turns:
-                reserve_run(args.budget_file, f'{args.mode}/{case.id}/{len(result["turns"]) + 1}',
+                reserve_run(args.budget_file, f'{getattr(args,"experiment_label",args.mode)}/{case.id}/{len(result["turns"]) + 1}',
                             getattr(args, 'budget_limit', 35))
                 report['attempted_runs'] += 1
                 save(args.output, report)  # Count attempts before I/O, including interrupted runs.
+                before=metrics.copy()
                 try:
                     outcome = await run_turn(client, session, turn, bases)
                     allowed = {d['id'] for (kb, _), d in docs.items() if kb in turn.kb_names and d['status'] == 'ready'}
                     outcome['checks'] = grade(turn, outcome['events'], outcome['answer'], outcome['sources'], allowed, args.mode, previous)
                     outcome['passed'] = all(outcome['checks'].values())
+                    outcome['quality_passed'] = all(v for k,v in outcome['checks'].items() if k not in ('tools','plan','history'))
                     previous.update(outcome['sources'])
                 except (httpx.HTTPError, ValueError):
                     outcome = {'passed': False, 'errorCode': 'EVALUATION_TRANSPORT_FAILED'}
+                outcome['meter']={k:metrics[k]-before.get(k,0) for k in metrics}
                 result['turns'].append(outcome); save(args.output, report)
+                if getattr(args,'strict_experiment',False):
+                    code=outcome.get('errorCode') or next((e.get('errorCode') for e in reversed(outcome.get('events',[])) if e.get('type')=='run_finished'),None)
+                    infra=code in ('MODEL_FAILED','MODEL_RATE_LIMIT','EVALUATION_TRANSPORT_FAILED')
+                    report['infrastructure_streak']=report.get('infrastructure_streak',0)+1 if infra else 0
+                    if outcome['meter'].get('missing_usage_responses',0) or report['infrastructure_streak']>=3:
+                        report['status']='paused'; report['pause_reason']='UNKNOWN_USAGE' if outcome['meter'].get('missing_usage_responses',0) else 'INFRASTRUCTURE_FAILURES'
+                        result['finished']=True; save(args.output,report); return
                 if 'errorCode' in outcome:
                     break
             result['passed'] = len(result['turns']) == len(case.turns) and all(t['passed'] for t in result['turns'])

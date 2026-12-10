@@ -23,6 +23,13 @@ class Settings:
 
     agent_mode: str = "agentic"
     enable_multi_agent: bool = True
+    rerank_model: str = ""
+    # Evaluation-only overrides; never loaded from user-facing request fields.
+    eval_rag_top_k: int = 5
+    eval_force_plan: bool = False
+    eval_verify: bool = True
+    eval_memories: bool = True
+    eval_tool_budget: int = 0
 
     @classmethod
     def load(cls):
@@ -46,4 +53,5 @@ class Settings:
                    os.getenv('PKMIA_MODEL_API_KEY', ''), os.getenv('PKMIA_CHAT_MODEL', ''),
                    os.getenv('PKMIA_EMBEDDING_MODEL', ''), headers,
                    int(os.getenv('PKMIA_EMBEDDING_DIMENSIONS', '1024')),
-                   agent_mode=mode, enable_multi_agent=multi == 'true')
+                   agent_mode=mode, enable_multi_agent=multi == 'true',
+                   rerank_model=os.getenv('PKMIA_RERANK_MODEL', '').strip())

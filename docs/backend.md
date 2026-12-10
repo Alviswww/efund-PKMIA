@@ -101,7 +101,7 @@ Python 主循环最多 6 轮；单 Agent 最多 10 次工具尝试，多 Agent �
 
 search_chunks 超过输出预算时按排名减少返回片段数量，保留每个原文块完整，并返回 `truncated=true` 与补读提示；不裁断表格后把残片当完整证据。零命中/错误引导放宽查询、减少 topK 或 list_files/read_document；这些提示不会放宽工具预算或权限。
 
-### 公开资料幂等导入
+### 原始三库资料导入（历史基线）
 
 ```sh
 cd services/backend
@@ -115,7 +115,30 @@ cd services/backend
 
 本次数据集中 `广发基金产品.docx` 经用户确认是故意留白的负例，预期为 failed / EMPTY_TEXT / 0 块 / 0 向量，其余 11 份应 ready。因此完整样本集的导入命令预期退出 1；验收需核对该唯一预期失败，不能把任意失败都当作通过。真实结果和首次失败/修复记录见 [模块 A 验证](verification/d2-agentic-rag.md)。
 
+### 双源四库迁移与评测
+
+双源36题、三次重复及消融的正式结果见[双源评测报告](verification/dual-source-evaluation.md)。原20题报告保留为历史基线。
+
+当前 demo 已合并 `efund-data`／`efund-data2` 的显式业务白名单：26 份不同内容文件，25 份 ready 和上述唯一空文件负例。分类为易方达基金资料、同业基金资料、公募基金法规与规则、私募基金法规与规则。两来源共用同一向量 profile，在所选知识库范围内联合检索；用户和选库权限仍在服务端过滤。来源目录不再构成独立检索分区。
+
+`pkmia.dual_dataset` 是本次迁移入口；不要再向当前四库 demo 执行上面的旧三库导入命令，否则会重新建立历史分类。以下命令从 `services/backend` 执行：
+
+```sh
+# 只解析显式白名单，校验哈希与预期空文件；不调用模型
+.venv/bin/python -m pkmia.dual_dataset --stage inventory --source-root /path/to/datasets
+# 已授权迁移：先备份，再清理 demo 会话、迁移分类并导入；可能产生 Embedding 费用
+.venv/bin/python -m pkmia.dual_dataset --stage prepare --source-root /path/to/datasets
+# 从冻结备份建立独立评测库，保留 demo 展示环境
+.venv/bin/python -m pkmia.dual_dataset --stage clone
+```
+
+`prepare` 在存在完成回执时拒绝再次清理会话；它是受保护的一次性迁移入口，失败后应先检查备份与检查点。源目录下须分别有两个同名子目录；API 说明文件不在白名单中。本次清理前后备份、导入回执、文本向量缓存位于本地 `artifacts/dual-source-20261210/`，不提交公开仓库。不要在评测冻结后重写 inventory 或覆盖这些证据。
+
+新的 36 题／40 轮定义在 `eval/cases_fund_union_36.json`。`pkmia.dual_eval --stage validate` 仅核验题目与可见原文；`--stage run` 执行已批准的三次重复、共504轮真实矩阵，会消耗额度；`--stage summarize` 只汇总保存结果。网络异常诊断入口为 `PYTHONPATH=. .venv/bin/python eval/run_dual_observed.py --stage run`：在相同矩阵外增加脱敏失败HTTP观察，不修改请求；`--stage probe` 会额外发送一次最多8-token的独立诊断，不属于正式矩阵，不应反复运行。正式修正版独立保存在 `artifacts/dual-source-20261210/formal-v2/`，代码／语料指纹变化或暂停记录会阻止继续调用；不可删除账本后重跑。固定RAG过程提示匹配其禁用工具的能力，过程检查与共同质量检查分别报告。长期记忆在该矩阵内禁用，线上默认行为不因此改变。
+
 ## 验证
+
+离线检索脚本 `pkmia.retrieval_ablation` 的重排模型读取 `.env` 中的 `PKMIA_RERANK_MODEL`，命令行 `--rerank-model` 优先覆盖；显式传入 `--with-rerank` 才会调用重排。重排复用 `PKMIA_MODEL_BASE_URL`、`PKMIA_MODEL_API_KEY` 和身份请求头，目标路径为基础地址加 `/rerank`。未配置模型而启用重排时，在解析参数阶段报错，不开始实验；仅填写模型名不会改变 demo 在线问答。模型名称不再隐式使用旧实验的默认值。
 
 ```sh
 cd services/backend

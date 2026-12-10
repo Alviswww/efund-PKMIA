@@ -29,7 +29,7 @@ class MeteredModel(Model):
             result, usage = await super().structured(*args)
             return result, usage
         finally:
-            self.usage(usage)
+            self.usage(usage or getattr(self,'last_structured_usage',None))
 
     async def stream(self, *args, **kwargs):
         self.metrics['chat_requests'] += 1

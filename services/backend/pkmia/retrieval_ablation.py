@@ -337,7 +337,7 @@ async def run_experiment(
     model: Model | None,
     cache: EmbedCache | None,
     rerank_client: httpx.AsyncClient | None = None,
-    rerank_model: str = 'EFundGPT-reranker',
+    rerank_model: str = '',
 ) -> list[dict]:
     chunks = build_chunks_for_corpus(docs, strategy)
     texts = [c['retrieval_text'] for c in chunks]
@@ -462,14 +462,22 @@ async def run_experiment(
     return results_rows
 
 
-async def main():
+def parse_args(settings, argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument('--lexical-only', action='store_true')
     parser.add_argument('--with-rerank', action='store_true')
-    parser.add_argument('--rerank-model', default='EFundGPT-reranker')
-    args = parser.parse_args()
+    parser.add_argument('--rerank-model', default=settings.rerank_model,
+                        help='Override PKMIA_RERANK_MODEL; requires --with-rerank to enable requests')
+    args = parser.parse_args(argv)
+    args.rerank_model = args.rerank_model.strip()
+    if args.with_rerank and not args.lexical_only and not args.rerank_model:
+        parser.error('Set PKMIA_RERANK_MODEL or pass --rerank-model before enabling reranking')
+    return args
 
+
+async def main():
     settings = Settings.load()
+    args = parse_args(settings)
     core_docs = load_core_docs(settings)
     ext_docs = load_ext_docs(EXT_DIR)
     all_docs = core_docs + ext_docs

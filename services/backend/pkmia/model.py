@@ -61,6 +61,7 @@ class Model:
             raise DomainError('MODEL_FAILED', 502) from None
 
     async def structured(self, purpose, instruction, data):
+        self.last_structured_usage = None
         try:
             response = await self.client.post(self.s.base_url + '/chat/completions', json={
                 'model': self.s.chat_model, **self.generation_options(), 'messages': [
@@ -69,6 +70,7 @@ class Model:
                 'response_format': {'type': 'json_object'}, 'max_tokens': 1200 if purpose == 'planner' else 900})
             response.raise_for_status()
             payload = response.json()
+            self.last_structured_usage = payload.get('usage')
             if payload['choices'][0]['finish_reason'] != 'stop': raise ValueError()
             return json.loads(payload['choices'][0]['message']['content']), payload.get('usage')
         except (httpx.HTTPError, KeyError, ValueError, TypeError):
